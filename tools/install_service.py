@@ -39,11 +39,16 @@ PLIST = plist_path()
 
 
 def plist():
+    env = {'JOBSALVO_HOME': cf.HOME, 'JOBSALVO_LAUNCHD': '1'}
+    # launchd 起的行程不讀 shell 設定:裝的人把快取放在別處(XDG_CACHE_HOME)的話,照抄進來,
+    # 不然看板每次起動跑的 uv 會把快取寫回 ~/.cache
+    if os.environ.get('XDG_CACHE_HOME'):
+        env['XDG_CACHE_HOME'] = os.environ['XDG_CACHE_HOME']
     return plistlib.dumps({
         'Label': LABEL,
         'ProgramArguments': ['/bin/sh', os.path.join(HERE, 'board_serve.sh')],
         'WorkingDirectory': cf.HOME,
-        'EnvironmentVariables': {'JOBSALVO_HOME': cf.HOME, 'JOBSALVO_LAUNCHD': '1'},
+        'EnvironmentVariables': env,
         'RunAtLoad': True,
         'KeepAlive': True,
         'ThrottleInterval': 30,   # 起來就崩的話至少隔 30 秒再試,不要變成每秒重開的迴圈

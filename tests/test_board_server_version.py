@@ -155,6 +155,18 @@ class BoardServerVersion(unittest.TestCase):
         self.assertIs(launchd['KeepAlive'], True)
         self.assertEqual(launchd['EnvironmentVariables']['JOBSALVO_LAUNCHD'], '1')
 
+    def test_plist_carries_installer_cache_dir(self):
+        """launchd 不讀 shell 設定:裝的人有設 XDG_CACHE_HOME 就照抄進服務,沒設或空的就不加。"""
+        def env_of():
+            return plistlib.loads(install_service.plist().encode('utf-8'))['EnvironmentVariables']
+        with mock.patch.dict(os.environ, {'XDG_CACHE_HOME': '/elsewhere/cache'}):
+            self.assertEqual(env_of()['XDG_CACHE_HOME'], '/elsewhere/cache')
+        with mock.patch.dict(os.environ, {'XDG_CACHE_HOME': ''}):
+            self.assertNotIn('XDG_CACHE_HOME', env_of())
+        with mock.patch.dict(os.environ):
+            os.environ.pop('XDG_CACHE_HOME', None)
+            self.assertNotIn('XDG_CACHE_HOME', env_of())
+
 
 class BackgroundBoardHandsOverToLaunchd(unittest.TestCase):
     """安裝指令用 nohup 在背景起的看板沒有終端機可以按 Ctrl-C:這個資料夾裝好開機自動啟動(設定頁按的、終端機裝的都一樣)
