@@ -1,0 +1,9 @@
+{
+  "monitors": [
+    {
+      "name": "Jobsalvo 看板",
+      "type": "http",
+      "url": "http://127.0.0.1:8899/"
+    }
+  ]
+}
