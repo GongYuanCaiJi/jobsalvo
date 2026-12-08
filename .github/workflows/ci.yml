@@ -12,6 +12,7 @@ permissions:
   pull-requests: read # gitleaks in the shared CI lists the PR commits
 jobs:
   ci:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     uses: GongYuanCaiJi/.github/.github/workflows/ci.yml@main
     with:
       tests: false
