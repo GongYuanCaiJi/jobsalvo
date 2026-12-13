@@ -143,3 +143,7 @@ uv run python -m unittest discover -s tests
 ```
 
 每支程式最上面的說明就是它的規格;要改規則,改程式,不要只改文件。
+
+## Uptime Kuma 監控
+
+本 repo 擁有的 Kuma 監控，期望寫在 `kuma-monitors.json`（只有名稱、種類、目標，不含密碼或 token）。Kuma 實際的設定存在 Kuma 自己的資料庫；比對用 dotfiles 提供的 `kuma-check kuma-monitors.json`。
