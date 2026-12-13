@@ -9,28 +9,8 @@ name: 乾淨的 Mac 上安裝
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]   # draft 不跑;按 Ready for review 才跑
-    paths:
-      - tools/install.sh
-      - tools/uninstall.sh
-      - tools/install_service.py
-      - tools/init.py
-      - tools/doctor.py
-      - tools/config.py
-      - tools/board_server.py
-      - tools/agent_run.py
-      - .github/workflows/install.yml
   push:
     branches: [main]
-    paths:
-      - tools/install.sh
-      - tools/uninstall.sh
-      - tools/install_service.py
-      - tools/init.py
-      - tools/doctor.py
-      - tools/config.py
-      - tools/board_server.py
-      - tools/agent_run.py
-      - .github/workflows/install.yml
   schedule:
     - cron: '0 1 * * 1'
   workflow_dispatch:
