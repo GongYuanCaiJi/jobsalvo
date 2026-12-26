@@ -5,7 +5,7 @@ import shutil
 import subprocess
 from unittest import mock
 
-from tests.test_board import HttpBase, bs
+from test_board import HttpBase, bs
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]

@@ -24,6 +24,7 @@ import board_doc as bd        # noqa: E402
 import evidence               # noqa: E402
 
 U = 'https://jobs.lever.co/evidence/1'
+REAL_ROOT = evidence.root       # EvidenceTests 把它換掉
 
 
 class EvidenceTests(unittest.TestCase):
@@ -162,6 +163,37 @@ class RoundIds(EvidenceTests):
                 rounds = list(pool.map(lambda _n: evidence.Round('fill', 'fill'), range(8)))
         self.assertEqual(len({r.id for r in rounds}), 8)
         self.assertEqual(len({r.dirs[0] for r in rounds}), 8)
+
+    def test_a_round_started_while_the_board_is_being_saved_lands_in_the_boards_own_folder(self):
+        # 填表同時跑幾張:別張卡正在存看板(整份換一個新檔上去)時開的那一輪,也要放進現行看板的證據夾,不然卡上點開是空的
+        import threading
+        import config as cf
+        home = self.enterContext(tempfile.TemporaryDirectory(prefix='evidence-live-'))
+        board, done = os.path.join(home, 'board.html'), threading.Event()
+        bd._put_file(board, b'0')
+
+        def save():
+            while not done.is_set():
+                bd._put_file(board, b'1')
+        self.enterContext(patch.object(cf, 'HOME', home))
+        self.enterContext(patch.object(cf, 'LIVE', board))
+        saver = threading.Thread(target=save)
+        saver.start()
+        try:
+            roots = {REAL_ROOT(board) for _ in range(5000)}
+        finally:
+            done.set()
+            saver.join()
+        self.assertEqual(roots, {os.path.join(home, 'evidence')})
+
+    def test_the_board_named_in_another_case_is_the_same_board_only_where_the_disk_says_so(self):
+        home = self.enterContext(tempfile.TemporaryDirectory(prefix='evidence-case-'))
+        board, shouted = os.path.join(home, 'board.html'), os.path.join(home, 'BOARD.html')
+        bd._put_file(board, b'0')
+        same = os.path.exists(shouted)      # Mac 的磁碟不分大小寫:同一個檔;Linux 分:另外放一份,是副本
+        if not same:
+            bd._put_file(shouted, b'0')
+        self.assertEqual(bd.is_live(shouted, board), same)
 
     def test_a_round_still_open_is_not_cleared_by_thirty_newer_ones(self):
         # 同時開的輪超過 KEEP(填表同時跑):慢的那輪夾還在用,不能被後開的清掉

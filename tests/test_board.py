@@ -3,8 +3,7 @@
 """
 看板資料路徑的回歸測試。每一條都是一個真的發生過、而且是他先撞到才發現的 bug。
 
-跑法(repo 根目錄):python3 -m unittest discover -s tests
-改到 jobs/tools 或 jobs/board 底下的東西,commit 時 pre-commit 會自己跑。
+跑法(repo 根目錄):uv run pytest tests/test_board.py;整套:uv run pytest -n auto --dist worksteal
 
 全部用臨時的小看板(bd.assemble 組出來的),不碰 board-live.html;伺服器在同一個行程裡
 起在隨機埠,背景建包與跑準備區都換成假的,不會真的去跑 reconcile 或 agent。
@@ -829,6 +828,7 @@ class Prep(RunButton):
     def test_runs_once_and_the_page_can_see_the_result(self):
         bd.set_fb(lambda f: f.update({JOBS[1]['id']: {'app': 'prep'}, JOBS[2]['id']: {'app': 'prep'}}),
                   live=self.path)
+        os.environ['JOB_FAKE_STEP'] = '1'    # 第一輪要還在跑才輪得到第二下:0.1 秒一步,機器忙時第二下到之前就跑完了
         r1 = self.rev()
         self.assertEqual(self.req('/api/run/prep', {})[0], 200)
         self.assertTrue(self.rev()['prep']['running'])
@@ -976,6 +976,7 @@ class Research(RunButton):
     KIND = 'research'
 
     def test_runs_once_and_the_page_can_see_the_result(self):
+        os.environ['JOB_FAKE_STEP'] = '1'    # 第一輪要還在跑才輪得到第二下:0.1 秒一步,機器忙時第二下到之前就跑完了
         r1 = self.rev()
         self.assertEqual(self.req('/api/run/research', {'mode': 'dir', 'text': '遊戲反作弊', 'resume_text': '測試履歷'})[0], 200)
         st = self.rev()['research']
@@ -2028,9 +2029,10 @@ class PromptPreview(HttpBase):
 
     def test_same_prompt_is_not_rebuilt(self):
         """組一份要讀看板、算口味索引,不快。同一個看板版本問第二次要用記住的那份,他點開才不會頓。"""
-        t0 = time.time(); self.req('/api/prompt?kind=find&mode=wide'); first = time.time() - t0
-        t1 = time.time(); self.req('/api/prompt?kind=find&mode=wide'); again = time.time() - t1
-        self.assertLess(again, max(first, 0.05))
+        import find
+        with mock.patch.object(find, 'search_brief', wraps=find.search_brief) as build:
+            first, again = (self.req('/api/prompt?kind=find&mode=wide')[1] for _ in range(2))
+        self.assertEqual((again, build.call_count), (first, 1))
 
     def test_example_prompts_say_they_are_examples(self):
         """代投那份是拿某一張卡當例子組的。這句話一定要跟著回來(看板放在最上面),

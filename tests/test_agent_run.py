@@ -71,8 +71,8 @@ class PausedTimeIsNotCounted(unittest.TestCase):
         self.assertEqual(result.status, 'completed')
         os.remove(status + '.paused')
         late = FakeProcess(pid=8)
-        threading.Timer(0.4, lambda: setattr(late, 'returncode', 0)).start()
-        result, = ar.wait_done([late], timeout=0.2)  # 沒暫停:照時限
+        with patch.object(ar, '_signal_tree'):       # 假行程:不真的送訊號
+            result, = ar.wait_done([late], timeout=0.2)  # 沒暫停:照時限
         self.assertEqual(result.status, 'timeout')
 
 

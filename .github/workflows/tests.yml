@@ -2,25 +2,18 @@ name: tests
 
 # 只在 PR 上跑:PR 跑的就是「合併後的樣子」(GitHub 的 merge commit),合併進 main 再跑一次是重複的。
 # 私人 repo 的 Actions 分鐘數有上限,以前 main 上那一輪佔了快四成。
+# 由 ci.yml 呼叫(draft 不跑、又推了新的就取消舊的那輪,都寫在那邊):all-green 只等得到同一個 workflow 裡的工作。
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]   # draft 不跑;按 Ready for review 才跑
-
-# 同一個 PR 又推了新的,舊的那輪直接取消,不跑完
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
   tests:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ${{ github.event.repository.private && 'x99' || 'ubuntu-latest' }}
-    # 單元測試本身 16–33 分鐘,頁面變形驗收(test_accept_noise)把四份驗收再整份重跑約 10–25 分鐘,
-    # 加看板檢查約 9 分鐘;40 分鐘時單元測試還沒跑完就被取消。上限只防卡死,不是預期時間。
-    timeout-minutes: 90
+    # 上限只防卡死,不是預期時間:單元測試約 3 分鐘(x99 同時 16 份),看板檢查再約 3 分鐘。
+    timeout-minutes: 30
     # 沒指定時 uv 用 runner 內建的 Python 3.12;3.12 帶分岔覆蓋率只能逐行追蹤,同一段驗收比 3.14 慢約 10 倍。
     # 3.14 起覆蓋率改用 sys.monitoring,幾乎不拖慢;跟 Mac 上開發用的同一版。
     env:
@@ -32,7 +25,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # 看改了哪些檔:重的看板檢查(約 9 分鐘)只在改到它用得到的程式時才跑。
+      # 看改了哪些檔:重的看板檢查(約 3 分鐘)只在改到它用得到的程式時才跑。
       # 同一個 job 裡用步驟的 if 跳過,不另開 job(每個 job 各自裝環境、分鐘數各自進位,反而更貴)
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: changed
@@ -43,7 +36,7 @@ jobs:
               - 'tools/**'
               - 'pyproject.toml'
               - 'uv.lock'
-              - '.github/workflows/ci.yml'
+              - '.github/workflows/tests.yml'
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       - name: 安裝相依套件(uv 照 pyproject.toml / uv.lock,含開發用的 Playwright)
         run: |
@@ -57,17 +50,19 @@ jobs:
           google-chrome --headless=new --no-sandbox --disable-gpu --print-to-pdf=/tmp/smoke.pdf about:blank
           test -s /tmp/smoke.pdf
       - name: 單元測試(帶分岔覆蓋率:沒測到的分岔列在這次執行的 Summary)
+        env:
+          TEST_WORKERS: ${{ github.event.repository.private && '16' || 'auto' }}   # x99 實測 8、12、16、22 份:245、203、159、153 秒;再多幾乎不變快,留核心給片場
         # 本機同一組指令(不加 --frozen、不寫 Summary);設定(branch、只算 tools/、子程序也算)在 pyproject.toml 的 [tool.coverage]。
         # 測試沒過第一行就停,不出報告
         run: |
-          uv run --frozen coverage run -m unittest discover -s tests
+          uv run --frozen coverage run -m pytest -q -n "$TEST_WORKERS" --dist worksteal
           uv run --frozen coverage combine
           uv run --frozen coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
       - name: 看板規矩檢查
         if: steps.changed.outputs.board == 'true'
         env:
           BOARD_CHECK_TRACES: ${{ runner.temp }}/board-check-traces
-          BOARD_CHECK_WORKERS: '4'   # 分 4 組同時跑(GitHub 的機器 4 核)
+          BOARD_CHECK_WORKERS: ${{ github.event.repository.private && '12' || '4' }}   # 分幾組同時跑:x99 實測 4、8、12 組:359、229、156 秒;GitHub 的機器 4 核用 4
         run: uv run --frozen python tools/board_check.py --quiet
       - name: 看板檢查失敗時,把那幾條的 Playwright 錄影存起來(在這次執行的 Artifacts 下載)
         if: failure() && steps.changed.outputs.board == 'true'

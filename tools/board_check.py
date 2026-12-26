@@ -19,7 +19,7 @@ board_check —— 看板的介面規矩,由程式擋,不靠誰記得。
 reconcile 換外殼之前會先在副本上跑這支(完整版,不用 --fast),沒過就不換。
 等法:用 T.until(條件) / T.idle()(頁面沒有在路上的請求、沒有排著的存檔)/ T.resync(),不要寫死秒數;
 機器忙的時候固定秒數等不到,閒的時候又白等。只有要證明「過了多久還是沒發生」才用固定秒數。
-改到存檔或看板程式時,也要先跑 python3 -m unittest discover -s tests(commit 時會自動跑)。
+改到存檔或看板程式時,也要先跑 uv run pytest -n auto --dist worksteal(PR 按 Ready 後 CI 會跑,commit 時不跑)。
 """
 import os,sys,json,argparse,tempfile,re,time,subprocess,copy
 import urllib.request, urllib.parse
@@ -6897,7 +6897,7 @@ def sent_sources_case(board):
     shot.flow()
     # 挑得出履歷:按「其實送出了」時後台會補記寄出的是哪一份(sent_v),復原照樣要准。
     # 以前沒釘,記不記要看同一組前面跑過哪幾條有沒有在那張職缺留下寄出那份的紀錄:單跑這一條(--only)挑不出、不記;
-    # CI 分 4 組的第 1 組(本機 --shard 0/4 一樣)記得出,復原就被擋
+    # 分組跑時,同一組前面有那幾條就記得出,復原就被擋
     unsure = dict(_filled('unsure', submit_fail=dict(UNSURE_FAIL)), approve={'at': '2026-01-01T00:00:00', 'snap': {}},
                   resume_id=CHECK_RESUME)
     cards = [_sent('agent'), _sent('manual'), _sent('platform'),
@@ -7853,7 +7853,7 @@ def main():
     ap.add_argument('--only',default='',help='只跑名稱含這段字的檢查(除錯用:檢查之間會互相影響,單跑才分得出來)')
     ap.add_argument('--timing',action='store_true',help='最後列出每一條花幾秒(找慢的那幾條)')
     ap.add_argument('--workers',type=int,default=int(os.environ.get('BOARD_CHECK_WORKERS') or 1),
-                    help='分成幾組同時跑(每組自己的看板副本、瀏覽器,互不干擾);CI 用 4')
+                    help='分成幾組同時跑(每組自己的看板副本、瀏覽器,互不干擾);CI 在 x99 用 12')
     ap.add_argument('--shard',default='',help=argparse.SUPPRESS)   # 內部用:i/N,只跑第 i 組
     ap.add_argument('--fast',action='store_true',
                     help='改介面時自己先跑的快版:跳過慢檢查;搭配 --only 時仍執行指定項目。'

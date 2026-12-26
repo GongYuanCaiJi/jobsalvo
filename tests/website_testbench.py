@@ -27,7 +27,8 @@ def _crop_quote(page, path, quote):
             return False
         page.screenshot(path=os.path.abspath(path), clip=clip, type='png')
         return True
-    except Exception:  # noqa: BLE001 - a failed crop falls back to the full-page screenshot
+    except Exception as error:  # noqa: BLE001 - a failed crop falls back to the full-page screenshot
+        print(f'裁切截圖失敗,改拍整頁:{error!r}', file=sys.stderr)      # 測試紅時 pytest 會一起印出來
         return False
 
 
@@ -357,7 +358,7 @@ class WebsiteTestBench:
             self._page_refs[page_id] = None
         else:
             page = self.browser.page.context.new_page()
-            page.goto(url, wait_until='load')
+            dev_browser.load(page, url)
             label = page_id
             self._page_refs[page_id] = page
         self._page_labels[page_id] = label
@@ -525,7 +526,7 @@ class WebsiteTestBench:
                                          f'return await page.goto({target},{{waitUntil:"load"}});')
         else:
             page = self._page_refs[page_id] or self.browser.page
-            page.goto(url, wait_until='load')
+            dev_browser.load(page, url)
 
     def break_screenshots(self, page_id, reason):
         """A fake-site state: this page stays readable, but every screenshot of it fails with ``reason``.

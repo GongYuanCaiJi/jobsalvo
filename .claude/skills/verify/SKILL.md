@@ -65,7 +65,7 @@ grep -E '^(Ran |OK|FAILED)' "$EVIDENCE/automated.txt" | tail -2
 
 `test_fill_page_decisions` 要用 Google Chrome 開頁面（CI 有裝）；機器上沒有 Chrome 時它每一項都報「這台機器沒有 Chrome」，這時沿用同一個 commit 的 CI 結果，沒有就記為 `NOT VERIFIED` 並寫原因。不要把 `CHROME_BIN` 指到 Ego Lite。
 
-整套測試和 `tools/board_check.py` 由 CI（`.github/workflows/tests.yml`）在每次 push 跑；同一個 commit、沒有未 commit 改動時，CI 綠燈可以沿用。有測試失敗時，表上列了那個模組的每個功能頁都記 `NOT VERIFIED`，附失敗的測試名和斷言；真實平台頁也一樣，測試紅了就是壞了，不記成無法到達。看板功能頁的入口照樣到 Drive 逐條操作、各自記結果，測試紅不代表畫面不用驗。能改程式的修好後重跑。live 驗出測試沒抓到的缺口時，在 `tests/` 補回歸測試，跟產品修正放同一個 PR。
+整套測試和 `tools/board_check.py` 由 CI（`.github/workflows/tests.yml`）在正式 PR 上跑（草稿不跑）；同一個 commit、沒有未 commit 改動時，CI 綠燈可以沿用。有測試失敗時，表上列了那個模組的每個功能頁都記 `NOT VERIFIED`，附失敗的測試名和斷言；真實平台頁也一樣，測試紅了就是壞了，不記成無法到達。看板功能頁的入口照樣到 Drive 逐條操作、各自記結果，測試紅不代表畫面不用驗。能改程式的修好後重跑。live 驗出測試沒抓到的缺口時，在 `tests/` 補回歸測試，跟產品修正放同一個 PR。
 
 **完成條件：**改到的功能頁所列模組都跑過，`automated.txt` 裡 `Ran N tests` 下一行是 `OK`（或照上面條件沿用 CI 綠燈）；不是時，失敗模組對應的功能頁已記 `NOT VERIFIED`。
 

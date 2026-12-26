@@ -13,7 +13,7 @@ import unittest
 import urllib.request
 from unittest import mock
 
-from tests.test_board import HttpBase
+from test_board import HttpBase
 import board_doc as bd
 import board_server as bs
 import config as cf

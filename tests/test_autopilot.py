@@ -826,18 +826,20 @@ class PilotStopTest(unittest.TestCase):
     def test_stop_waits_for_the_running_step_and_blocks_new_ones(self):
         import threading, time as _time
         from unittest.mock import patch
+        inside = threading.Event()
         p = ap.Pilot('unused.html', None, None, None, lambda: False)
         done, calls = [], []
 
         def slow_step():
             calls.append(1)
+            inside.set()
             _time.sleep(0.3)
             done.append(_time.time())
 
         with patch.object(p, '_step', side_effect=slow_step):
             t = threading.Thread(target=p.step)
             t.start()
-            _time.sleep(0.05)                    # 讓它先進去跑
+            self.assertTrue(inside.wait(60))     # 讓它先進去跑
             p.stop()
             stopped_at = _time.time()
             self.assertTrue(done and done[0] <= stopped_at)   # stop 回來時那一次已經寫完

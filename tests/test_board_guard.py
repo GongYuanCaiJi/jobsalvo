@@ -6,7 +6,7 @@ agent 不能繞過投遞狀態表直接改看板檔(#307):
   · 小工具只收狀態表允許的事件;
   · 不經正常寫入改過的看板檔,下一次讀就被抓到、不照改過的內容做事;使用者自己在看板上改照常。
 
-跑法(repo 根目錄):python3 -m unittest tests.test_board_guard
+跑法(repo 根目錄):uv run pytest tests/test_board_guard.py
 """
 import contextlib
 import functools

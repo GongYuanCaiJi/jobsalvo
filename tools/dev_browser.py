@@ -80,6 +80,12 @@ class Ego:
                  + f'await page.screenshot({{path:{json.dumps(os.path.abspath(path))},fullPage:{json.dumps(full)},raw:true}});\n' + on)
 
 
+def load(page, url):
+    """開網址,等到第一個畫面真的畫出來:load 之後馬上截圖,Chrome 偶爾還沒有畫面可截(Unable to capture screenshot)。"""
+    page.goto(url, wait_until='load', timeout=60000)
+    page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
+
+
 class Chrome:
     """Playwright + Chrome 的一頁(CI)。"""
 
@@ -87,7 +93,7 @@ class Chrome:
         self.page, self.cdp = page, cdp
 
     def goto(self, url):
-        self.page.goto(url, wait_until='load', timeout=60000)
+        load(self.page, url)
 
     def run(self, expr, prelude='', viewport=None, goto=None, timeout=600):
         if goto:

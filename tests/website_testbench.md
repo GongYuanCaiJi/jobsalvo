@@ -20,7 +20,7 @@ HTTP 狀態碼只留在假網站請求紀錄;頁面可讀狀態由讀頁結果�
 一次只跑一個瀏覽器測試檔。先設定 `CHROME_BIN` 指向本機 Chrome headless shell,再用 `lockf` 鎖住 `~/.cache/jobsalvo/569-notes/heavy.lock`:
 
 ```sh
-lockf -k -w ~/.cache/jobsalvo/569-notes/heavy.lock uv run --frozen python -m unittest discover -s tests -p test_website_testbench.py
+lockf -k -w ~/.cache/jobsalvo/569-notes/heavy.lock uv run --frozen pytest tests/test_website_testbench.py
 ```
 
 本機用 ego 時 `CHROME_BIN` 由 Chrome adapter 讀;CI 沒有 ego,用 CI 的 Chrome。測試台只連 `127.0.0.1`、用合成資料,不連真實求職網站。讀網址只在 `JOBSALVO_TEST_ALLOW_LOOPBACK_FETCH=1` 時准 loopback。

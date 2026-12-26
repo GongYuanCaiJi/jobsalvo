@@ -88,9 +88,14 @@ def live_lock(live=LIVE):
         finally: f.close()
 
 def is_live(path, live=None):
-    """path 是不是現行看板(不是副本)。任一邊不存在就不是。"""
+    """path 是不是現行看板(不是副本)。任一邊不存在就不是。
+    先比位置:每次存看板都是換一個新檔上去,拿兩次檔案來比,中間剛好有人存就會誤認成副本。
+    位置的寫法不同再比檔案本身(Mac 的磁碟不分大小寫,BOARD.html 就是 board.html)。"""
+    here, there = _os.path.realpath(path), _os.path.realpath(live or LIVE)
     try:
-        return _os.path.samefile(path, live or LIVE)
+        same_place = (_os.path.basename(here) == _os.path.basename(there) and _os.path.isfile(here)
+                      and _os.path.samefile(_os.path.dirname(here), _os.path.dirname(there)))
+        return same_place or _os.path.samefile(here, there)
     except OSError:
         return False
 

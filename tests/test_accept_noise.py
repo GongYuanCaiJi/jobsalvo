@@ -3,6 +3,8 @@
 Hypothesis 產生變形方案(page_noise.Noise);固定隨機種子(derandomize),CI 每次抽同一批。每個方案把
 tests/test_accept_{sync,fill,progress,find}.py 的每條測試重跑一遍,斷言原樣不動。紅了 Hypothesis 把方案縮到最小
 (段落、分頁往 0 縮),訊息列最小方案與紅的測試。
+每個驗收類別一個變形類別(檔尾產生),四個指定方案各一條、抽的方案一條:合起來就是「每條測試 × 每個方案」,
+拆開才能分給多個處理器同時跑。
 
 幾類測試的斷言本來就釘著頁面的原樣,不是程式判斷頁面:
   tabs:斷言逐一列舉工作區的每個分頁(列了哪幾頁、拍了幾次、確認拍幾張),多開一個分頁它們就該不同;這些測試不多開分頁,其餘變形照開。
@@ -20,7 +22,7 @@ import sys
 import unittest
 import unittest.mock
 
-from hypothesis import HealthCheck, Phase, example, given, settings  # noqa: E402
+from hypothesis import HealthCheck, Phase, given, settings  # noqa: E402
 
 import fake_browser  # noqa: E402
 import page_fetch  # noqa: E402
@@ -119,12 +121,12 @@ class Tee:
             target.flush()
 
 
-def red(noise):
-    """這個方案下紅的測試:[(測試, 訊息)]。"""
+def red(noise, cases=None):
+    """這個方案下紅的測試:[(測試, 訊息)];不給 cases 就是四份驗收的每一條。"""
     found = []
     saved = fake_browser.NOISE, fake_browser.SALT
     try:
-        for case in tests():
+        for case in cases or tests():
             name = case.id()
             fake_browser.NOISE = noise and limited(noise, PINNED.get(name))
             fake_browser.SALT = name
@@ -176,17 +178,39 @@ class NoisyAcceptanceTest(unittest.TestCase):
         self.assertEqual(test_accept_sync.EXAMPLES, int(os.environ.get('JOBSALVO_ACCEPT_EXAMPLES', 200)))
 
 
+class Noisy:
+    """一個驗收類別(accepted)在每個變形方案下重跑。"""
+    accepted = None
+
+    def check(self, noise):
+        cases = [case for case in tests() if type(case) is self.accepted]
+        self.assertTrue(cases)
+        self.assertEqual(red(noise, cases), [], f'變形方案 {noise}')
+
+    def test_new_tabs_first(self):
+        self.check(page_noise.from_env('5:where=0'))
+
+    def test_new_tabs_in_the_middle(self):
+        self.check(page_noise.from_env('5:where=1'))
+
+    def test_new_tabs_last(self):
+        self.check(page_noise.from_env('5:where=2'))
+
+    def test_a_second_tab_with_the_same_url(self):
+        self.check(page_noise.from_env('7:where=1,tabs=0,sameurl=1'))
+
     @settings(max_examples=EXAMPLES, derandomize=True, deadline=None, database=None,
               phases=(Phase.explicit, Phase.generate, Phase.shrink),
               suppress_health_check=list(HealthCheck))
-    @example(page_noise.from_env('5:where=0'))
-    @example(page_noise.from_env('5:where=1'))
-    @example(page_noise.from_env('5:where=2'))
-    @example(page_noise.from_env('7:where=1,tabs=0,sameurl=1'))
     @given(page_noise.noises())
-    def test_every_acceptance_test_passes_under_any_page_noise(self, noise):
-        wrong = red(noise)
-        self.assertEqual(wrong, [], f'變形方案 {noise}')
+    def test_any_page_noise(self, noise):
+        self.check(noise)
+
+
+for accepted in dict.fromkeys(type(case) for case in tests()):
+    name = f'Noisy_{accepted.__module__.removeprefix("test_accept_")}_{accepted.__name__}'
+    globals()[name] = type(name, (Noisy, unittest.TestCase), {'accepted': accepted, '__module__': __name__})
+del accepted, name
 
 
 if __name__ == '__main__':

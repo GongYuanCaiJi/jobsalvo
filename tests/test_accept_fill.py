@@ -1475,14 +1475,13 @@ class ParallelTest(FillCase):
                               status={'schema_version': board_status.SCHEMA_VERSION, 'issues': []})
 
     def run_all(self, workers, scripts, bank=None):
-        """每張卡一支自己的假瀏覽器、一份自己的劇本;回 (結束碼, 秒數, 各卡瀏覽器)。"""
+        """每張卡一支自己的假瀏覽器、一份自己的劇本;回 (結束碼, 各卡瀏覽器)。"""
         import config as cf
         self.board(len(scripts), bank)
         browsers = {url: FakeBrowser(script) for url, script in zip(self.URLS, scripts)}
-        started = time.monotonic()
         with mock.patch.dict(cf.C['flow'], {'fill_parallel': workers}):
             code = fill.main(['--stage', 'fill', '--board', self.home.board], browser=browsers.__getitem__)
-        return code, time.monotonic() - started, browsers
+        return code, browsers
 
     def card_script(self, n, flight=None, seconds=0, same_page=False, more=(), **cells):
         page = ('', '') if same_page else (f'Question {n}', f'Value {n}')
@@ -1521,7 +1520,7 @@ class ParallelTest(FillCase):
             # 越前面的越晚交件:同時跑時寫看板的順序跟選的順序相反
             scripts = [self.card_script(n, flight, (0.4, 0.2, 0.05)[n], more=self.own_answers(n),
                                         problems=[{'text': f'填不了 {n}'}] if n < 2 else []) for n in range(3)]
-            code, _seconds, browsers = self.run_all(workers, scripts)
+            code, browsers = self.run_all(workers, scripts)
             seen[workers] = (code, self.outcome(3), flight.peak)
             expect(self, 'F-29', (code, [len(b.printed) for b in browsers.values()]), (0, [2, 2, 2]), workers)
         bank = json.loads(seen[3][1])['bank']
@@ -1538,7 +1537,7 @@ class ParallelTest(FillCase):
         scripts = [self.card_script(0, flight, 0.4, same_page=True, problems=[{'text': '填不了 0'}]),
                    self.card_script(1, flight, 0.3, same_page=True, needs_user='要本人登入 1'),
                    self.card_script(2, flight, 0.2, same_page=True)]      # 越前面的越晚交件;頁面逐字相同
-        code, _seconds, _browsers = self.run_all(3, scripts)
+        code, _browsers = self.run_all(3, scripts)
         fb, said = self.home.fb(), []
         for url in self.URLS:
             apply = fb[url]['apply']
@@ -1657,12 +1656,11 @@ class ParallelTest(FillCase):
             self.run_all(3, scripts)
         expect(self, 'S-22', (self.home.registry()[PLATFORM][f'{LANG}/one']['read'], len(set(saved))), (saved[0], 1), saved)
 
-    def test_three_cards_take_about_as_long_as_one(self):
-        _code, one, _browsers = self.run_all(3, [self.card_script(0, self.Flight(1), 0.5)])
+    def test_three_cards_are_filled_at_the_same_time(self):
+        # 三支假 agent 要同時在場才放行,一次只填一張時 peak 是 1(不比秒數:機器忙的時候會紅,#843)
         flight = self.Flight(3)
-        _code, three, _browsers = self.run_all(3, [self.card_script(n, flight, 0.5) for n in range(3)])
+        self.run_all(3, [self.card_script(n, flight) for n in range(3)])
         self.assertEqual(flight.peak, 3)
-        self.assertLess(three, one * 2, f'1 張 {one:.2f} 秒、3 張 {three:.2f} 秒')
 
 
 if __name__ == '__main__':

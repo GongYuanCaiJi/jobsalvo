@@ -142,6 +142,28 @@ def evidence_events(round_dir):
 import subprocess as _sp  # noqa: E402
 
 
+# 訊號只准送給測試自己開的行程。假行程的 pid 是隨手寫的數字,機器上剛好有那個編號就會砍到別人(#883:在容器裡砍掉跑測試的外殼,整輪無聲中斷)。
+_OURS = {os.getpid()}
+_REAL_POPEN = _sp.Popen
+
+
+def _only_our_processes(real):
+    def guard(pid, sig):
+        if pid not in _OURS:   # 我們開的行程再開的,也算:照行程表一層層往下找
+            with _REAL_POPEN(['ps', '-A', '-o', 'pid=,ppid='], stdout=_sp.PIPE, text=True) as ps:
+                table = [tuple(map(int, line.split())) for line in ps.communicate()[0].splitlines()]
+            while more := {child for child, parent in table if parent in _OURS} - _OURS:
+                _OURS.update(more)
+        if pid not in _OURS:
+            raise RuntimeError(f'單元測試不准對不是自己開的行程送訊號(pid {pid}):假行程要把送訊號的那一步換掉')
+        return real(pid, sig)
+    return guard
+
+
+os.kill = _only_our_processes(os.kill)
+os.killpg = _only_our_processes(os.killpg)
+
+
 def _no_real_agent_browser(real):
     def guard(args, *a, **k):
         argv = [str(x) for x in (args if isinstance(args, (list, tuple)) else [args])]
@@ -150,7 +172,10 @@ def _no_real_agent_browser(real):
             raise RuntimeError('單元測試不准呼叫真 ego:把外部指令換成假的回應')
         if argv[:1] == ['open'] and 'ego lite' in argv:
             raise RuntimeError('單元測試不准把 ego lite 叫到前面:把 subprocess.run mock 掉')
-        return real(args, *a, **k)
+        got = real(args, *a, **k)
+        if hasattr(got, 'pid'):
+            _OURS.add(got.pid)
+        return got
     return guard
 
 

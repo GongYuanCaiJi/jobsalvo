@@ -739,14 +739,15 @@ class ClockTest(FindCase):
     def test_only_the_search_is_timed(self):
         import time
         import jobrun
-        real, clock = time.time, {'later': 0, 'paused': 100}
+        # 時間只由測試往前撥(每讀一次多百萬分之一秒):用真的時鐘,機器忙時多過一秒 took 就會差一
+        now, tick, clock = time.time(), itertools.count(), {'later': 0, 'paused': 100}
 
         def search_takes(seconds, paused):
             def tool(_browser):
                 clock.update(later=seconds, paused=paused)
                 return ''
             return Script((('tool', tool),), search(URL).sheet)
-        with mock.patch('time.time', lambda: real() + clock['later']), \
+        with mock.patch('time.time', lambda: now + next(tick) / 1e6 + clock['later']), \
                 mock.patch.object(jobrun, 'current_paused', lambda: clock['paused']):
             for took, paused in ((3600, 3700), (120, 100)):     # 搜尋一小時其中暫停一小時;搜尋兩分鐘沒暫停(超過一分鐘上限)
                 case = (took, paused)

@@ -82,7 +82,8 @@ class SettingsSave(unittest.TestCase):
         self.assertEqual(self.saved()['board']['risk_days'], 365)
         self.assertEqual(cf.C['board']['risk_days'], 365)
         import board_server
-        self.assertEqual(board_server.page_cfg()['risk_days'], 365)
+        with mock.patch.object(board_server, 'STATE', os.path.join(self.home, 'board.html')):   # 看板程式啟動時才設;不靠別支測試先設好
+            self.assertEqual(board_server.page_cfg()['risk_days'], 365)
 
     def test_automatic_updates_default_on_and_can_be_turned_off(self):
         self.assertTrue(cf.C.get('updates', {}).get('auto', False))

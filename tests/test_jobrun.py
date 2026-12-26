@@ -33,7 +33,9 @@ class GracefulStop(unittest.TestCase):
         ok, msg = jobrun.control(path, (MARK,), 'stop')
         self.assertTrue(ok)
         self.assertIn('收工', msg)
-        time.sleep(0.5)
+        end = time.monotonic() + 60
+        while alive(child) and time.monotonic() < end:
+            time.sleep(0.05)
         self.assertFalse(alive(child), 'agent 應該被停掉')
         self.assertTrue(alive(parent.pid), '主程式要留著把做完的收下')
         self.assertTrue(jobrun.finishing(path))

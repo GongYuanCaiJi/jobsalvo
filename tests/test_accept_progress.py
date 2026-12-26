@@ -302,16 +302,16 @@ class MovedTest(ProgressCase):
 class UnsureTest(ProgressCase):
     """P-13:送出結果不明的卡,有核對過的確認信或紀錄就記成已送出;都查過、checked 列了卻沒有就改成要重填;核實不了的回報。"""
 
-    TRIED = {'day': (day(2), day(2)),
-             'zoned': ((datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=2)).isoformat(), day(2)),
-             'round_id': ('20261028-101500-000000-fill-submit', TODAY.isoformat()),
-             'just_now': (datetime.datetime.now().isoformat(), TODAY.isoformat())}
+    TRIED = {'day': lambda: (day(2), day(2)),
+             'zoned': lambda: ((datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=2)).isoformat(), day(2)),
+             'round_id': lambda: ('20261028-101500-000000-fill-submit', TODAY.isoformat()),
+             'just_now': lambda: (datetime.datetime.now().isoformat(), TODAY.isoformat())}      # 跑到這一種時才看時鐘
 
     def test_unsure_cards_follow_the_evidence(self):
         for reply, checked, all_read, tried in itertools.product(('none', 'verified', 'unverified', 'quote_only'), I.CHECKED,
                                                                  (True, False), self.TRIED):
             case = (reply, checked, all_read, tried)
-            at, sent_day = self.TRIED[tried]
+            at, sent_day = self.TRIED[tried]()
             prior = {'app': 'ship', 'ds': 'unsure', 'resume_id': 'one',
                      'apply': {'at': at, 'submit_fail': {'at': at}, 'tab_id': ''}}
             open_report = {'id': 'r1', 'at': '2026-01-01T00:00:00', 'from': agent_report.FROM_APPLY, 'msg': '送出結果不明',

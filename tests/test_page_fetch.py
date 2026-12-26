@@ -346,18 +346,17 @@ class FetchMany(unittest.TestCase):
     """好幾個缺一起抓:一個慢或壞的頁不卡住整批,順序照原本的。"""
 
     def test_parallel_in_order_and_errors_become_unknown(self):
-        import time as _t
         import web.fetch as page_fetch
+        urls = [f'https://example.test/{i}' for i in range(5)] + ['https://example.test/bad']
+        together = threading.Barrier(len(urls), timeout=60)   # 六個都在抓才放行;一個一個抓的話等不到齊,每一頁都變成抓不到
 
         def slow(url):
-            _t.sleep(0.4)
+            together.wait()
             if url.endswith('/bad'):
                 raise RuntimeError('boom')
             return page_fetch.PageResult(url, 'ok', text=url)
-        urls = [f'https://example.test/{i}' for i in range(5)] + ['https://example.test/bad']
-        t0 = _t.time()
         got = page_fetch.read_batch(urls, slow)
-        self.assertLess(_t.time() - t0, 1.2)          # 一個一個抓要 2.4 秒
+        self.assertEqual([g.status for g in got[:-1]], ['ok'] * 5)
         self.assertEqual([g.url for g in got], urls)
         self.assertEqual(got[-1].status, 'unknown')
         self.assertIn('boom', got[-1].errors[0])

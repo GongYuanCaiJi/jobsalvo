@@ -139,7 +139,7 @@ ship/              要寄的檔案:<卡名>-<網址 sha1 前 12 碼>/
 ## 開發
 
 ```bash
-uv run python -m unittest discover -s tests
+uv run pytest -n auto --dist worksteal
 ```
 
 每支程式最上面的說明就是它的規格;要改規則,改程式,不要只改文件。

@@ -3,7 +3,7 @@
 """
 agent 回報給他的管道(agent_report):做不到的事一定寫得進看板、同一件事不洗版、處理好的不會被舊回報蓋回來。
 
-跑法(repo 根目錄):python3 -m unittest discover -s tests
+跑法(repo 根目錄):uv run pytest tests/test_agent_report.py
 """
 import os, sys, unittest
 
@@ -124,10 +124,11 @@ class RunControl(unittest.TestCase):
     """看板上的 ⏸ 暫停 / ▶ 繼續 / ⏹ 停止:整串行程(含 agent 的子行程)一起凍住、解凍、收掉。"""
 
     def test_pause_resume_stop_the_whole_tree(self):
-        import subprocess, tempfile, time, jobrun
+        import subprocess, tempfile, jobrun
         d = self.enterContext(tempfile.TemporaryDirectory(prefix='runctl-'))
-        p = subprocess.Popen(['/bin/sh', '-c', 'sleep 60 & wait'], start_new_session=True)
-        time.sleep(0.3)
+        p = subprocess.Popen(['/bin/sh', '-c', 'sleep 60 & echo; wait'], stdout=subprocess.PIPE, start_new_session=True)
+        p.stdout.readline()                                     # sleep 已經開好了
+        self.addCleanup(p.stdout.close)
         path = os.path.join(d, 'st.json')
         jobrun.write(path, {'phase': 'run', 'pid': p.pid})
         state = lambda pid: subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()

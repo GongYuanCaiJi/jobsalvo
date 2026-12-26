@@ -247,7 +247,9 @@ class FolderHistory(unittest.TestCase):
                 with open(os.path.join(home, 'saved.md'), encoding='utf-8') as source:
                     self.assertEqual(source.read(), 'still saved')
                 folder_history.note_saved(home, delay=0.01)
-                time.sleep(0.05)
+                end = time.monotonic() + 60
+                while folder_history.status(home)['pending'] and time.monotonic() < end:
+                    time.sleep(0.02)
                 self.assertFalse(folder_history.status(home)['pending'])
 
     def test_missing_git_identity_uses_a_local_history_identity(self):

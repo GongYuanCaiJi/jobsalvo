@@ -10,7 +10,7 @@ import time
 import unittest
 from unittest import mock
 
-from tests.test_board import HttpBase
+from test_board import HttpBase
 import board_server as bs
 import config as cf
 import update
@@ -133,7 +133,6 @@ class BoardAutoUpdate(HttpBase):
         stopped=threading.Event()
         class Server:
             def shutdown(self): stopped.set()
-        self.addCleanup(setattr, bs, '_RESTART_AFTER_UPDATE', False)
         with tempfile.TemporaryDirectory(prefix='update-restart-') as tmp, \
                 mock.patch.object(bs, 'is_real', return_value=True), \
                 mock.patch.object(bs, '_update_busy_reason', return_value=''), \
@@ -143,7 +142,10 @@ class BoardAutoUpdate(HttpBase):
             watcher=threading.Thread(target=bs._watch,args=([Server()],bs.code_version(),True,0.01),daemon=True)
             watcher.start()
             bs._perform_update(cwd='/unused')
-            return stopped.wait(1), bs._read_auto_update_status()
+            restarted, status = stopped.wait(1), bs._read_auto_update_status()
+            bs._RESTART_AFTER_UPDATE=True      # 沒讓位的那個還在看:叫它收工,不留到別條測試
+            watcher.join(5)
+            return restarted, status
 
     def test_a_successful_update_restarts_even_when_only_the_package_list_changed(self):
         restarted, status = self._watch_after_manual_update({'ok':True,'version':'new-version','msg':'更新好了'})

@@ -3,7 +3,7 @@
 """
 form_record 的回歸測試:「答案只有一個真相,就是表單答案庫;表單只留指標」這條由程式擋,不靠誰記得。
 
-跑法(repo 根目錄):python3 -m unittest discover -s tests
+跑法(repo 根目錄):uv run pytest tests/test_form_record.py
 """
 import os, sys, json, unittest
 

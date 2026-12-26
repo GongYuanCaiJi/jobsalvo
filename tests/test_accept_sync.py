@@ -138,8 +138,9 @@ class PairingTest(SyncCase):
     """A-04、A-06、A-08–A-12、A-14、A-27:每一種配對關係 × 兩邊每一種讀取狀態 × 截圖成不成功。"""
 
     def test_every_page_is_listed_with_its_true_relation_and_marks(self):
-        self.register()
-        for case in itertools.product(I.RELATIONS, I.TAB_STATES, I.TAB_STATES, I.SHOTS, I.SHOTS):
+        for n, case in enumerate(itertools.product(I.RELATIONS, I.TAB_STATES, I.TAB_STATES, I.SHOTS, I.SHOTS)):
+            if n % 100 == 0:       # 每一種關係(100 輪)換一份新登記:每輪都整份重讀重寫,500 輪疊在同一份上時間大半花在讀檔
+                self.register()
             before, after = E.relation_tabs(*case, before_parts=('甲', '共同'), after_parts=('共同', '乙'))
             _code, visual, browser = self.run_sync(Script((('before', before), ('after', after)), sheet={}))
             expect(self, 'A-08 A-09 A-10 A-11', rows_of(visual), expected_rows(before, after), case)
