@@ -35,7 +35,7 @@ TRANSFER = re.compile(r'\b(?:download_reader|download_parts|download_attachments
 HOST_ATTRS = {'hostname', 'netloc'}
 LOOPBACK = {'localhost', '127.0.0.1', '::1', ''}
 REGEX_CALLS = {'compile', 'search', 'match', 'fullmatch', 'findall', 'finditer', 'sub', 'subn', 'split'}
-PAGE_FIELDS = {'url', 'status', 'text', 'via', 'title', 'http_status', 'errors'}
+PAGE_FIELDS = {'url', 'status', 'text', 'via', 'title', 'http_status', 'errors', 'tried'}
 FIX = '網站判斷改成 agent 引段，程式用 numbered.pick 核對；遇登入或驗證牆走程式接手流程。'
 
 PAST = [

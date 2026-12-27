@@ -29,16 +29,16 @@ class TemporaryCopy(unittest.TestCase):
         cases = (
             # 子程序的輸出順序亂掉:照「來源警告數」那行數
             ('reconcile:比對來源,只重建變了的\n來源警告數:0\n看板:1 個職缺\n⚠ 1 個問題:\n'
-             '· 看板外殼\n· 可投遞夾\n—— 收尾 ——',
+             '· 看板外殼\n· 要寄的檔案\n—— 收尾 ——',
              ['來源警告 0', '來源警告類型 無']),
             # 狀態行在階段標題之前就印出來
             ('看板:1 個職缺\n⚠ 1 個問題:\nreconcile:比對來源,只重建變了的\n來源警告數:0\n'
-             '· 看板外殼\n· 可投遞夾\n✓ 可投遞夾:job\n階段結果:套件失敗 0、看板驗收結束碼 1\n—— 收尾 ——',
-             ['來源警告 0', '看板驗收問題 1', '可投遞夾成功 1', '看板驗收結束碼 1']),
+             '· 看板外殼\n· 要寄的檔案\n✓ 要寄的檔案:job\n階段結果:套件失敗 0、看板驗收結束碼 1\n—— 收尾 ——',
+             ['來源警告 0', '看板驗收問題 1', '要寄的檔案成功 1', '看板驗收結束碼 1']),
             # 檔名裡的 ⚠ 不算警告
-            ('reconcile:比對來源,只重建變了的\n  來源檔變更:resume ⚠ draft.pdf\n· 看板外殼\n· 可投遞夾\n'
-             '  ✓ 可投遞夾:resume ⚠ draft\n看板:0 個職缺\n—— 收尾 ——',
-             ['來源警告 0', '來源警告類型 無', '可投遞夾警告 0', '可投遞夾成功 1']),
+            ('reconcile:比對來源,只重建變了的\n  來源檔變更:resume ⚠ draft.pdf\n· 看板外殼\n· 要寄的檔案\n'
+             '  ✓ 要寄的檔案:resume ⚠ draft\n看板:0 個職缺\n—— 收尾 ——',
+             ['來源警告 0', '來源警告類型 無', '要寄的檔案警告 0', '要寄的檔案成功 1']),
         )
         for output, has in cases:
             with self.subTest(output=output[:30]):
@@ -89,7 +89,7 @@ class TemporaryCopy(unittest.TestCase):
         output = ('reconcile:比對來源,只重建變了的\n'
                   '  ⚠ private-resume.md:PDF 預覽產生失敗:/private/path\n'
                   '來源診斷:PDF preview PreviewError at pdf_preview.py:52 generate\n'
-                  '· 看板外殼\n· 可投遞夾\n'
+                  '· 看板外殼\n· 要寄的檔案\n'
                   '計時:來源 1.0s、外殼 0.1s、套件 2.0s、看板驗收 3.0s\n'
                   '  計時:套件 比對 0.1s、建置 1.2s\n'
                   '看板:0 個職缺\n—— 收尾 ——')

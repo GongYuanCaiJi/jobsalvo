@@ -26,7 +26,7 @@ RESEARCH_SKILLS = {
 }
 
 
-DEFAULTS = {
+DEFAULTS: dict = {
     'board': {
         'file': 'board.html',           # 現行看板:外殼＋全部職缺資料＋你的標記,單一真相
         'port': 8899,
@@ -303,7 +303,25 @@ def reload(home=None):
     _apply(load(home or HOME))
 
 
-RESUMES = {}   # _apply 照設定填(用 globals() 設的,這裡先宣告給讀程式的人和工具看)
+# 下面這些由 _apply 照設定填(用 globals() 設的),這裡先宣告給讀程式的人和工具看
+RESUMES: dict[str, dict] = {}
+C: dict
+LIVE: str
+SUMS: str
+RESEARCH: str
+PREFS: str
+PREFERENCE_NOTE: str
+APPLY_RULES: str
+POSTED_CACHE: str
+LOG: str
+TMP: str
+PORT: int
+SANDBOX_PORT: int
+AGENT: str
+PREPARE_DIR: str
+SHIP_DIR: str
+LANGS: list
+ATTACHMENTS: list
 HOME = find_home()
 _apply(load(HOME))
 

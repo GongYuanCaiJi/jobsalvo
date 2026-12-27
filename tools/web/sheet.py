@@ -139,6 +139,8 @@ def _read_field(field: Field, raw: Any, context: Context, row: dict | None = Non
     if field.how is How.WORDS:
         return Cell(field.name, raw, raw, Verdict.WORDS)
     if field.how is How.ENUM:
+        if isinstance(raw, bool):       # JSON 的 true 跟可選值 'true' 是同一個意思
+            raw = 'true' if raw else 'false'
         if raw in field.one_of:
             return Cell(field.name, raw, raw, Verdict.PARSED)
         return _listed(field, raw, 'SAID_VS_ACTUAL', said=raw, actual='不在可選的值裡',
@@ -183,7 +185,7 @@ def _read_field(field: Field, raw: Any, context: Context, row: dict | None = Non
     return _listed(field, raw, 'SAID_VS_ACTUAL', said=raw, actual='程式不認得這種核對方式', why='未知核對方式')
 
 
-def _read_many(field: Field, raw: Any, context: Context) -> Cell | list[dict[str, Cell]]:
+def _read_many(field: Field, raw: Any, context: Context) -> Cell | list[dict[str, Any]]:
     if not isinstance(raw, list):
         if raw is None:
             if field.required:

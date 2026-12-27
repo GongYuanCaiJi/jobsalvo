@@ -39,7 +39,8 @@ def sandbox_api(base, path, body=None, method=None, headers=None, timeout=10, ra
     if u.scheme != 'http' or u.hostname not in ('127.0.0.1', 'localhost') or not path.startswith('/api/'):
         raise ValueError(f'看板檢查只打本機副本看板的 /api/:{base}{path}')
     data = json.dumps(body).encode('utf-8') if isinstance(body, dict) else body
-    hdr = dict(headers or {}, **({'Content-Type': 'application/json'} if isinstance(body, dict) else {}))
+    # 看板只收頁面送來的改動(board_server._foreign),這裡代替副本的頁面送
+    hdr = dict(headers or {}, Origin=base, **({'Content-Type': 'application/json'} if isinstance(body, dict) else {}))
     req = urllib.request.Request(base + path, data=data, method=method or ('POST' if data is not None else 'GET'), headers=hdr)
     # 上面驗過只打本機副本看板的 /api/
     with urllib.request.urlopen(req, timeout=timeout) as r:  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
@@ -76,11 +77,13 @@ class Sandbox:
                   '--port', str(self.port), '--host', '127.0.0.1', '--state', self.copy]
         if home:
             server.extend(['--sandbox-home', os.path.abspath(home)])
-        self.proc = subprocess.Popen(
-            server,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            # 副本產 PDF:有 ego 跟產品一樣走 ego;沒有 ego 的地方(CI 的 Linux)用開發用的 Chrome(dev_pdf)
-            env=dict(os.environ, AGENT_BOARD=self.copy, **({} if chrome_door.ego_bin() else {'JOBSALVO_DEV_PDF': '1'})))
+        self.log = os.path.join(self.dir, 'server.log')
+        with open(self.log, 'w', encoding='utf-8') as log:
+            self.proc = subprocess.Popen(
+                server,
+                stdout=log, stderr=subprocess.STDOUT,
+                # 副本產 PDF:有 ego 跟產品一樣走 ego;沒有 ego 的地方(CI 的 Linux)用開發用的 Chrome(dev_pdf)
+                env=dict(os.environ, AGENT_BOARD=self.copy, **({} if chrome_door.ego_bin() else {'JOBSALVO_DEV_PDF': '1'})))
         # 開 127.0.0.1 不開 localhost:瀏覽器的縮放是照網址的主機記的,他看正式看板(localhost)調的縮放不能跟過來
         self.url = f'http://127.0.0.1:{self.port}'
         for _ in range(80):
@@ -95,6 +98,10 @@ class Sandbox:
         except (OSError, subprocess.TimeoutExpired):   # 叫不停:直接收掉
             with contextlib.suppress(OSError):   # 已經結束了
                 self.proc.kill()
+        with open(self.log, encoding='utf-8', errors='replace') as f:
+            log = f.read()
+        if 'Traceback' in log:   # 副本刪掉之後就查不到了(#894)
+            print('副本看板伺服器出錯:\n' + log[-6000:], file=sys.stderr)
         shutil.rmtree(self.dir, ignore_errors=True)
 
 

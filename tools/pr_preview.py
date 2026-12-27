@@ -20,10 +20,10 @@ REPO = 'GongYuanCaiJi/jobsalvo-dev'   # 開發和 PR 都在這裡,公開 repo �
 WRITE = ('ADMIN', 'MAINTAIN', 'WRITE')
 READY_TIMEOUT = 300          # 第一次要裝套件,給久一點
 _LOCK = threading.Lock()
-_JOBS = {}                   # PR 編號 → 這次開預覽做到哪:{'state': preparing/failed, 'msg'}
-_PERM = {}                   # repo → (查的時間, 能不能推送);每次開頁都問 GitHub 太慢
-_GEN = {}                    # PR 編號 → 第幾次準備;關掉或 PR 關了就加一,還在準備的那一輪看到就不登記
-_PROCS = {}                  # 這個看板起的預覽行程:停掉後要收回,不然留下殭屍行程
+_JOBS: dict = {}              # PR 編號 → 這次開預覽做到哪:{'state': preparing/failed, 'msg'}
+_PERM: dict = {}              # repo → (查的時間, 能不能推送);每次開頁都問 GitHub 太慢
+_GEN: dict = {}              # PR 編號 → 第幾次準備;關掉或 PR 關了就加一,還在準備的那一輪看到就不登記
+_PROCS: dict = {}              # 這個看板起的預覽行程:停掉後要收回,不然留下殭屍行程
 
 
 def root():

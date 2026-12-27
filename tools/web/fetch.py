@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """Fetch readable job-page text and report whether and how it was retrieved."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 import http.client
 import ipaddress
@@ -38,24 +38,13 @@ class PageResult:
     title: str = ''
     http_status: int = 0
     errors: tuple = ()
+    tried: tuple = ()      # 讀到之前先試過、沒讀到的路,各自的原因
 
     @property
     def readable(self):
         # 每條抓頁路共用:<title> 以外有沒有字(要跑 JS 才有內容的頁只剩 <title>,往下一條路退)。
         # 讀到的字是不是職缺、頁載完了沒,是 agent 讀了才說得出來的
         return self.status in ('ok', 'partial') and bool(self.text.strip())
-
-    @property
-    def jd(self):
-        """給判斷的職缺頁原文:頁面標題(常寫著職稱、公司、薪資)加內文;沒讀到就是空的。"""
-        return '\n'.join(x for x in (self.title, self.text) if x) if self.readable else ''
-
-    @property
-    def incomplete_notice(self):
-        """Partial page boundary for agent prompts; it is metadata, not source text."""
-        if self.status != 'partial':
-            return ''
-        return '; '.join(self.errors) or '頁面只回傳部分內容，其餘內容未提供；是否繼續由 agent 判斷'
 
 
 def _partial_page(result, limit):
@@ -66,7 +55,7 @@ def _partial_page(result, limit):
                    f'內文回傳前 {text_length}/{len(text)} 字元；其餘內容未提供，是否繼續由 agent 判斷')
         return PageResult(result.url, 'partial', text=text[:text_length], via=result.via,
                           title=title[:title_length], http_status=result.http_status,
-                          errors=(*result.errors, message))
+                          errors=(*result.errors, message), tried=result.tried)
 
     def fits(title_length, text_length):
         return len(json.dumps(candidate(title_length, text_length).__dict__, ensure_ascii=False)) <= limit
@@ -131,15 +120,6 @@ def _visible_text(body):
     return text.strip(), title
 
 
-def public_url_problem(url: str) -> str:
-    """公開網址安全檢查。回傳原因；空字串代表可抓取。"""
-    try:
-        public_address(url)
-    except ValueError as error:
-        return str(error)
-    return ''
-
-
 def public_address(url: str) -> str:
     """公開網址安全檢查,回傳查到的公開 IP;連線要接這個 IP,不再查一次(查兩次,第二次可能被換成內網)。
     不能抓就丟 ValueError(原因)。"""
@@ -174,7 +154,7 @@ def public_ip(host: str, port: int) -> str:
             resolved = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         except OSError as error:
             raise ValueError(f'target hostname did not resolve: {host}') from error
-        addresses = [ipaddress.ip_address(row[4][0].split('%', 1)[0]) for row in resolved]
+        addresses = [ipaddress.ip_address(str(row[4][0]).split('%', 1)[0]) for row in resolved]
     if not addresses or any(not (address.is_global or (test_loopback and address.is_loopback))
                             for address in addresses):
         raise ValueError('target resolves to a non-public IP address')
@@ -397,7 +377,7 @@ def request_page(url, *, direct_fn=None, reader_fn=None, ego_fn=None, validate_u
                   ('reader', reader_fn or _reader), ('ego', ego_fn or _ego))
         for via, route in routes:
             try:
-                result = route(target)
+                result = replace(route(target), tried=tuple(errors))
                 if result.readable:
                     import chrome_door
                     if len(json.dumps(result.__dict__, ensure_ascii=False)) > chrome_door.PAGE_MATERIAL_CHAR_LIMIT:

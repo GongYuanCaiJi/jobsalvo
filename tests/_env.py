@@ -1,5 +1,5 @@
 """測試一律跑在暫存資料夾:先設 JOBSALVO_HOME 再 import 任何 tools,正式看板和資料碰都碰不到。"""
-import os, sys, tempfile, shutil
+import json, os, sys, tempfile, shutil
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.abspath(os.path.join(HERE, '..', 'tools'))
@@ -9,7 +9,10 @@ if 'JOBSALVO_TEST_HOME' not in os.environ:
     ex = os.path.join(HERE, '..', 'examples')
     for n in ('prefs.md', 'apply-rules.md', 'resume.md'):
         shutil.copyfile(os.path.join(ex, n), os.path.join(home, n))
-    shutil.copyfile(os.path.join(HERE, 'fixtures', 'jobsalvo.json'), os.path.join(home, 'jobsalvo.json'))
+    with open(os.path.join(HERE, 'fixtures', 'jobsalvo.json'), encoding='utf-8') as source:
+        settings = dict(json.load(source), paths={'tmp': os.path.join(home, 'tmp')})   # 另外開的行程也讀得到
+    with open(os.path.join(home, 'jobsalvo.json'), 'w', encoding='utf-8') as target:
+        json.dump(settings, target, ensure_ascii=False)
 os.environ['JOBSALVO_HOME'] = os.environ['JOBSALVO_TEST_HOME']
 # Tests always create their own target. Do not let an inherited agent board redirect writes.
 os.environ.pop('AGENT_BOARD', None)
@@ -19,6 +22,8 @@ os.environ['EVIDENCE_TMP'] = os.path.join(os.environ['JOBSALVO_TEST_HOME'], 'tmp
 if TOOLS not in sys.path:
     sys.path.insert(0, TOOLS)
 import config as _cf  # noqa: E402
+# 進度檔、截圖放這次測試自己的暫存:預設的 /tmp/jobsalvo 整台機器共用,會讀到別輪、也會蓋到真的看板的(#771)
+_cf.DEFAULTS['paths']['tmp'] = os.path.join(os.environ['JOBSALVO_TEST_HOME'], 'tmp')
 _cf.reload(os.environ['JOBSALVO_HOME'])
 import chrome_door as _cd  # noqa: E402
 REAL_EGO_BIN = _cd.ego_bin
@@ -27,21 +32,11 @@ _cd.ego_bin = lambda: None  # 真 ego 是固定的機器路徑;單元測試只�
 
 
 
-def as_agent(board, fake):
-    """劇本的假 agent 跑在測試行程裡:讓它看到派出去的 agent 拿到的環境(agent_run.agent_env),
-    不是任務行程自己的;任務行程不替 agent 改自己的環境(真 agent 考試第一場的 127)。"""
-    def run(prompt, *args, **kwargs):
-        import agent_run
-        from unittest import mock
-        with mock.patch.dict(os.environ, agent_run.agent_env(board, (), prompt, chrome=True), clear=True):
-            return fake(prompt, *args, **kwargs)
-    return run
-
 def use_home(test, **overrides):
     """這個測試用一個假的資料夾當家目錄(test.tmp/home,裡面有 resume/):設定照預設值,
     overrides 逐段蓋過(例如 resume={'langs': ['zh']}),寫進 jobsalvo.json 並 reload。
     設好 test.tmp、test.home、test.settings;測試結束換回原本的家目錄、刪掉暫存。"""
-    import copy, json
+    import copy
     from unittest import mock
     import config as cf
     test.tmp = test.enterContext(tempfile.TemporaryDirectory(prefix='jobsalvo-home-'))
@@ -140,6 +135,7 @@ def evidence_events(round_dir):
 # 測試絕不能真的開 agent 的 Chrome(#275:漏 mock 的測試開了兩個有視窗的 Chrome,留在他的 Dock 上)。
 # 單元測試不准碰真的 agent 瀏覽器:ego-browser 指令、把 ego lite 叫到前面(open -a ego lite),碰到就當場失敗。
 import subprocess as _sp  # noqa: E402
+import threading  # noqa: E402
 
 
 # 訊號只准送給測試自己開的行程。假行程的 pid 是隨手寫的數字,機器上剛好有那個編號就會砍到別人(#883:在容器裡砍掉跑測試的外殼,整輪無聲中斷)。
@@ -155,6 +151,8 @@ def _only_our_processes(real):
             while more := {child for child, parent in table if parent in _OURS} - _OURS:
                 _OURS.update(more)
         if pid not in _OURS:
+            if threading.current_thread().name.endswith('mutmut-timeout-checker'):   # 突變工具對跑完的工人計時到了:照系統的說法回「已經不在」,丟別的錯它的計時就死了
+                raise ProcessLookupError(pid)
             raise RuntimeError(f'單元測試不准對不是自己開的行程送訊號(pid {pid}):假行程要把送訊號的那一步換掉')
         return real(pid, sig)
     return guard
@@ -180,4 +178,4 @@ def _no_real_agent_browser(real):
 
 
 _sp.run = _no_real_agent_browser(_sp.run)
-_sp.Popen = _no_real_agent_browser(_sp.Popen)
+_sp.Popen = _no_real_agent_browser(_sp.Popen)  # type: ignore[misc]

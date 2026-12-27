@@ -88,7 +88,7 @@ class BrowserCapability(unittest.TestCase):
                         'enabled = true\n')
             with patch.object(ar, 'CODEX_CONFIG', config):
                 argv, _ = ar.argv_for(agent, 'TASK', '/repo',
-                                      browser=ar.lean(True), chrome=True)
+                                      browser=ar.lean(), chrome=True)
 
         self.assertIn('plugins.unified-computer-use@openai-bundled.enabled=false', argv)
         self.assertIn('plugins.pdf@openai-primary-runtime.enabled=false', argv)
@@ -114,7 +114,7 @@ class BrowserCapability(unittest.TestCase):
 
         self.assertIsNone(cwd)
         self.assertIn('CHROME-PLUGIN-ENABLED', argv)
-        lean.assert_called_once_with(True)
+        lean.assert_called_once_with()
         runtime.assert_called()
         self.assertIn('ego-browser skill', prompt)
         self.assertNotIn('【抓網頁鐵律】', prompt)
@@ -482,6 +482,20 @@ class ClaudeCodeRuntime(unittest.TestCase):
         row.update(kw)
         return json.dumps(row)
 
+    def test_command_code_gets_the_prompt_on_stdin_where_ps_cannot_see_it(self):
+        with tempfile.TemporaryDirectory(prefix='fake-command-code-') as d:
+            fake, out = os.path.join(d, 'command-code'), os.path.join(d, 'out')
+            with open(fake, 'w', encoding='utf-8') as f:
+                f.write('#!/bin/sh\necho "ARGV $*"\necho "STDIN $(cat)"\n')
+            os.chmod(fake, 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions  暫存夾裡的假指令要能執行
+            with patch.dict(os.environ, {'PATH': d + os.pathsep + os.environ['PATH']}):
+                ar.launch('履歷和個資', out, d, {'id': 'cm', 'runtime': 'command-code', 'model': 'm'}).wait(timeout=20)
+            with open(out, encoding='utf-8') as f:
+                argv, fed = f.read().split('STDIN ')
+        self.assertIn('ARGV -p -m m', argv)
+        self.assertNotIn('履歷和個資', argv)
+        self.assertTrue(fed.rstrip().endswith('履歷和個資'), fed[-200:])
+
     def test_argv_mirrors_codex_exec(self):
         # 跟 codex exec 一樣:過程即時寫進紀錄、只關使用者自己裝的 MCP/外掛/hooks、權限全開、可以接續對話
         agent = {'id': 'cc', 'runtime': 'claude-code', 'model': 'opus', 'effort': 'high', 'browser': False}
@@ -499,7 +513,6 @@ class ClaudeCodeRuntime(unittest.TestCase):
         # prompt 有履歷和個資:不放指令參數(ps 看得到、太長會爆),從 stdin 餵
         self.assertFalse(any('TASK' in a for a in argv))
         self.assertTrue(fed.endswith('TASK'))
-        self.assertIsNone(ar.prompt_stdin({'runtime': 'command-code'}, 'TASK'))
         # 新對話的 id 由程式先給;接續就指定那一段
         __import__('uuid').UUID(argv[argv.index('--session-id') + 1])   # 是合法的 UUID
         self.assertNotIn('--session-id', again)
@@ -742,7 +755,7 @@ class NoChromeOutsideApply(unittest.TestCase):
                     patch.object(ar, 'CODEX_SKILL_DIRS', ()), \
                     patch.object(ar, 'codex_bin', return_value='/bin/codex'):
                 argv, _ = ar.argv_for(agent, 'TASK', '/repo', web=True)
-                apply_argv, _ = ar.argv_for(agent, 'TASK', '/repo', chrome=True, browser=ar.lean(True))
+                apply_argv, _ = ar.argv_for(agent, 'TASK', '/repo', chrome=True, browser=ar.lean())
         for name in ('chrome@openai-bundled', 'computer-use@openai-bundled', 'unified-computer-use@openai-bundled'):
             self.assertIn(f'plugins.{name}.enabled=false', argv)
             self.assertIn(f'plugins.{name}.enabled=false', apply_argv)

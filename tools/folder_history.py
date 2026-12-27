@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Debounced, local-only Git history for the user's data folder."""
+import contextlib
 import os
 import json
 import shutil
@@ -15,14 +16,15 @@ GENERATED = (
     'board-server.log', 'agent-runs.jsonl', '*.tmp', 'before-conversion-backups/',
     'evidence/',                                   # 每一輪的證據(截圖、動作紀錄):大、而且只給查錯用(#315)
 )
+PACK_OVER_KB = 300_000                         # 沒整理的版本超過這麼多就整理一次
 BACKUP_DIR = 'before-conversion-backups'   # 存不了版時,轉換前的備份放資料夾裡這一格
 _REPOSITORY_MARKER = 'jobsalvo-data-repository'
 _REPOSITORY_MARKER_CONTENT = 'jobsalvo local data repository\n'
 _lock = threading.Lock()
-_timers = {}
-_pending = set()
-_last_errors = {}
-_conversion_problems = {}
+_timers: dict = {}
+_pending: set = set()
+_last_errors: dict = {}
+_conversion_problems: dict = {}
 _git_override = None
 _REPOSITORY_ENV = {
     'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE',
@@ -171,8 +173,17 @@ def _ensure_repository(git, home):
     _exclude_generated(git, home)
 
 
+def _drop_dead_lock(git, home):
+    """存到一半斷電、被砍留下的 index.lock 會讓之後每一版都存不進去:十分鐘沒動的就是沒人在用了,拿掉。"""
+    lock = os.path.join(home, _run(git, home, 'rev-parse', '--git-path', 'index.lock').stdout.strip())
+    with contextlib.suppress(FileNotFoundError):
+        if time.time() - os.path.getmtime(lock) > 600:
+            os.remove(lock)
+
+
 def _commit(git, home, message='jobsalvo save'):
     _ensure_repository(git, home)
+    _drop_dead_lock(git, home)
     _run(git, home, 'add', '-A')
     changed = _run(git, home, 'diff', '--cached', '--quiet', check=False)
     if changed.returncode == 0:
@@ -187,6 +198,13 @@ def _commit(git, home, message='jobsalvo save'):
             identity.extend(('-c', f'{key}={fallback}'))
     _run(git, home, *identity, 'commit', '-m', message)
     return True
+
+
+def _pack(git, home):
+    """每一版都帶一整份看板檔和流水帳(約 15MB,還沒只存差異);git 預設攢到 6700 個檔才整理,放著不管會先長到幾十 GB。"""
+    loose = dict(line.split(': ') for line in _run(git, home, 'count-objects', '-v').stdout.splitlines())
+    if int(loose['size']) > PACK_OVER_KB:
+        _run(git, home, 'gc', '--quiet')
 
 
 def _flush(home):
@@ -206,6 +224,7 @@ def _flush(home):
         return False
     try:
         committed = _commit(git, home)
+        _pack(git, home)
         with _lock:
             _last_errors.pop(home, None)
         return committed

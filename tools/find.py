@@ -39,8 +39,15 @@ PAGE_FIELDS = (('title', '職稱'), ('company', '公司'), ('posted_at', '刊登
                ('applicants', '應徵人數(text 寫最多幾人的整數,或「沒有上限」)'), ('status', '招募狀態'))
 SUMMARY_FIELDS = (('fit', '為什麼適合你'), ('co', '公司在做什麼'), ('loc', '地點'), ('salary', '薪資'),
                   ('deadline', '截止日(text 寫 YYYY-MM-DD)'), ('bar', '門檻'), ('ammo', '彈藥'))
+# 看板「更多條件」用的分類:卡上存的欄 → (交件單的欄, 名字, 引頁上哪一段, 是哪一類);沒有分類選項的,值就是引的那幾個字
+FACETS = {'education': ('edu', '學歷', '對學歷的要求', ('不拘', '高中以上', '專科以上', '大學以上', '碩士以上', '博士以上')),
+          'workplace': ('mode', '上班方式', '在哪裡上班', ('現場', '混合', '遠端')),
+          'employment': ('emp', '聘用型態', '是哪一種工作', ('全職', '兼職', '約聘', '實習')),
+          'location': ('area', '地區', '上班地點;text 只寫頁上那個縣市或城市名', ())}
 JUDGED_TERM = {'bar': 'exp_years', 'loc': 'location'}  # 引段那一欄 → 程式拿來比條件的判斷欄;薪資另由程式換算(salary_month)
 REPOST_HINT = '公司與職稱跟這張舊卡一字不差,程式沒查過是不是同一個缺'
+
+TO_USER = '(使用者會看到:稱呼他用「你」,產業縮寫第一次出現時附中文說明)'
 
 WEBSITE_NOTES = (
     Field('website_notes', How.WORDS, '這輪實際造訪、下次有用的讀頁經驗', many=True, sub=(
@@ -56,7 +63,9 @@ SEARCH_SHEET = Schema('find-search', (
 ))
 JUDGED_ROW = (
     Field('score', How.NUMBER, '對味分數', one_of=('1', '2', '3', '4', '5')),
-    Field('why', How.WORDS, '判斷理由'),
+    Field('odds', How.NUMBER, '錄取機會:頁上寫的要求(年資、學歷、證照、語言、技能)履歷有多少;5 是幾乎都有,1 是缺關鍵的一項',
+          one_of=('1', '2', '3', '4', '5')),
+    Field('why', How.WORDS, f'判斷理由{TO_USER}'),
     Field('cat', How.WORDS, '職缺分類(照使用者設定的分類名稱寫)'),
     *(Field(name, How.CITE, f'{label}:引這一頁的段落,text 寫頁上一字不差的字;頁上沒寫就不寫這一欄',
             accept=listing.ON_ITS_PAGE) for name, label in PAGE_FIELDS + SUMMARY_FIELDS),
@@ -65,11 +74,15 @@ JUDGED_ROW = (
     Field('salary_period', How.ENUM, '那個金額是月薪、年薪,還是其他(時薪、日薪、週薪…);薪資那一欄沒引就不寫', one_of=('月', '年', '其他')),
     Field('exp_years', How.NUMBER, '門檻要求的最少年資數字(不拘寫 0);門檻那一欄沒引就不寫'),
     Field('location', How.ENUM, '地點符不符合使用者條件的地點;地點那一欄沒引就不寫', one_of=('符合', '不符', '看不出')),
+    *(Field(name, How.CITE, f'{label}:引頁上講{hint}的段落,text 寫頁上一字不差的字;頁上沒寫就不寫這一欄',
+            accept=listing.ON_ITS_PAGE) for name, label, hint, _kinds in FACETS.values()),
+    *(Field(name + '_kind', How.ENUM, f'{label}是哪一類;{label}那一欄沒引就不寫', one_of=kinds)
+      for name, label, _hint, kinds in FACETS.values() if kinds),
     Field('risk', How.ENUM, '詐騙或幽靈職缺的跡象', one_of=('none', 'ghost', 'scam')),
-    Field('risk_why', How.WORDS, '你判斷有這個跡象的理由'),
+    Field('risk_why', How.WORDS, f'你判斷有這個跡象的理由{TO_USER}'),
     listing.RISK,
     Field('resume', How.KNOWN, '選的履歷與語言,照材料的選項原樣抄;沒有適合的留空', known='resumes'),
-    Field('pick_why', How.WORDS, '選這份履歷的理由'),
+    Field('pick_why', How.WORDS, f'選這份履歷的理由{TO_USER}'),
 )
 
 
@@ -82,7 +95,8 @@ def _judge_sheet(task, *ask):
 
 
 JUDGE_SHEET = _judge_sheet('find-judge', Field('keep', How.ENUM, '要不要送進看板', one_of=('true', 'false'), required=True))
-ADD_SHEET = _judge_sheet('add-judge')       # 使用者自己貼的網址一律成卡(J-16),不問送不送
+ADD_SHEET = _judge_sheet('add-judge', Field('single', How.ENUM, '這一頁是不是一個職缺自己的頁;列了好幾個職缺的總表寫「不是」',
+                                            one_of=('是', '不是')))       # 使用者自己貼的網址一律成卡(J-16),不問送不送
 NOTE_SHEET = Schema('preference-note', (
     Field('note', How.WORDS, '完整新版偏好筆記', required=True),
     Field('cards', How.WORDS, '每張新表態的歸屬,每張恰好一列', many=True, required=True, sub=(
@@ -404,6 +418,25 @@ def term_values(row, rates):
     return values
 
 
+def facets_of(row, rates):
+    """看板篩選用的值與每一欄引的原文;引段沒核對過的不收,看板算查不到。不看這輪設了哪些條件,每張都記。"""
+    terms, values, cites = term_values(row, rates), {}, {}
+    if 'salary_month' in terms:
+        values['salary_month'] = terms['salary_month']
+    if 'exp_years' in terms:
+        values['experience'] = [f"{terms['exp_years']:g}年以上" if terms['exp_years'] else '不拘']
+    for key, (name, _label, _hint, kinds) in FACETS.items():
+        if row.get(name) is None or row[name].said is None:
+            continue
+        cites[key] = record = listing.claim(row[name])
+        kind = row.get(name + '_kind')
+        value = record['claim'] if not kinds else kind.said if kind is not None and _ok(kind) else ''
+        if record['state'] == cards.VERIFIED and value:
+            values[key] = [value]
+    return {**({'facets': values, 'facet_sources': dict.fromkeys(values, 'agent')} if values else {}),
+            **({'facet_cites': cites} if cites else {})}
+
+
 def card_of(url, candidate, page, row, shot, field_shots, run, issue, jobs, terms, rates):
     """一列交件 → 一張卡;沒交的列是空的,每一欄照核對結果標,沒核對到的值不拿來決定(J-04–J-07、J-14、J-15、J-17、J-21)。"""
     import prefs
@@ -431,6 +464,10 @@ def card_of(url, candidate, page, row, shot, field_shots, run, issue, jobs, term
     source = {**run, 'via': candidate['via'], 'angle': candidate.get('angle', ''),
               'why': PAGE_WHY.get(verification['page_status']) or joined(said['why']), 'fit': score,
               'site': seen.host(url), 'verification': verification}
+    if row and _ok(row['odds']):
+        source['odds'] = row['odds'].value
+    if row.get('single') is not None and _ok(row['single']) and row['single'].said == '不是':
+        source['not_single'] = True       # agent 說這一頁不是單一職缺:照樣成卡,看板告訴使用者下一步(#710)
     if row and _ok(row['risk']) and said['risk'] != 'none':
         source['risk'] = listing.risk(row, said['risk'], joined(said['risk_why']))
     same = [job.get('id') for job in jobs if facts.get('title') and facts.get('company')
@@ -455,6 +492,7 @@ def card_of(url, candidate, page, row, shot, field_shots, run, issue, jobs, term
     entry.update({'status': facts['status']} if 'status' in facts else {})
     entry.update({'applicants': applicants, 'applicants_at': today, 'applicants_log': [[today, applicants]]}
                  if applicants is not None else {})
+    entry.update(facets_of(row, rates))
     return entry
 
 
@@ -539,6 +577,7 @@ class Run:
         self.started = time.time()
         self.deadline = self.started + minutes * 60 if minutes else None
         self.paused0 = jobrun.current_paused()
+        self.rounds = []      # 這一輪派過的每一次 agent(證據夾名):看板「最近幾輪」打得開
 
     def paused(self):
         import jobrun
@@ -565,6 +604,7 @@ class Run:
             more = continue_with(rounds[-1], more_brief(len(seen_urls), seconds // 60), self.browser,
                                  timeout_s=seconds, board=self.board)
             rounds.append(more)
+            self.rounds.append(more.id)
             new = set(_candidate_urls(more)) - seen_urls
             if not new and self.unpaused_seconds() - began < IDLE_TURN:
                 break
@@ -574,9 +614,11 @@ class Run:
     def agent(self, brief, known, default, materials=(), timed=False):
         """派一個 agent;timed(找那一段)才受時間上限,時間用完就不派。"""
         seconds = self.left(default) if timed else default
-        return run_round('find', brief, self.browser, timeout_s=seconds, board=self.board, workspace=NO_WORKSPACE,
-                         known=known, materials=materials) if seconds else record_unstarted(
+        record = run_round('find', brief, self.browser, timeout_s=seconds, board=self.board, workspace=NO_WORKSPACE,
+                           known=known, materials=materials) if seconds else record_unstarted(
             brief, 'find', self.board, '找缺的時間到了')
+        self.rounds.append(record.id)
+        return record
 
 
 def _candidate_urls(record):
@@ -651,13 +693,16 @@ def run(ask, board, browser, limit, minutes):
         added = _save(board, entries, {'round': stamp, 'mode': ask['mode'], 'direction': ask['direction'],
                                        'judged': judged, 'dropped': dict(drop), 'gone': list(gone_rows),
                                        'terms_missed': dict(terms_missed),
-                                       'notes': notes[:600], 'seeds': list(ask['seeds']),
+                                       'notes': notes[:600], 'seeds': list(ask['seeds']), 'rounds': current.rounds,
                                        # 這輪怎麼收尾,看板「最近幾輪」照這個寫;升級前的紀錄沒有這一欄,看板不標
                                        'end': 'timeup' if values.get('timeup') else
                                               'failed' if values.get('phase') == 'failed' else 'finished'})
         if added:
             import prefs
             prefs.refresh_like(board)
+        if kept:                    # 筆記只給使用者看,判斷不讀它:卡先進看板,再整理(#845)
+            status('agent', step=f'{len(added)} 張已進「新職缺」，正在整理新表態偏好' if added else '整理新表態偏好')
+            messages = [*messages, _update_preference_note(current)]
         message = '；'.join(value for value in messages if value)
         print(f'找缺：{message}' if message else '找缺：完成')
         status(values.pop('phase', 'done'), added=len(added), dropped=sum(drop.values()), dropped_by=dict(drop), msg=message,
@@ -669,6 +714,7 @@ def run(ask, board, browser, limit, minutes):
     subprocess.run([sys.executable, os.path.join(HERE, 'feedback_dump.py'), '--live', board])   # 更新他資料夾裡的逐張表態匯出
     shared, feedback, jobs = user_materials(board)
     current = Run(board, browser, minutes)
+    status('agent')     # 上限只管這一段;之後逐張判斷的每一步都寫 step,看板不再拿上限當分母(#767)
     first = current.agent(search_brief(ask, shared, feedback, jobs, minutes), {}, 4 * 3600, timed=True)
     rounds = current.searches(first)
     kept = [record for record in rounds if _kept(record)]
@@ -680,13 +726,12 @@ def run(ask, board, browser, limit, minutes):
     if not kept:
         finish([], 0, notes, [*said_stop, _ended_badly(search)], phase='done' if timeup else 'failed', found=0, timeup=timeup)
         return 0 if timeup else 1
-    status('agent', step=f"時間到，停止找新的，正在判找到的 {len({u for r in kept for u in _candidate_urls(r)})} 張" if timeup else '整理新表態偏好')
+    status('agent', step=f"時間到，停止找新的，正在判找到的 {len({u for r in kept for u in _candidate_urls(r)})} 張" if timeup else '程式讀找到的職缺頁')
     for record in kept:
         _save_website_notes(record.sheet, record.id)
     messages = [*said_stop,
                 *(_ended_badly(record) for record in rounds
-                  if not _kept(record) and (record.end is not End.TIMEOUT or record.sheet.broken)),
-                _update_preference_note(current)]
+                  if not _kept(record) and (record.end is not End.TIMEOUT or record.sheet.broken))]
     candidates = {}
     for row in (row for record in kept for row in record.sheet.rows('candidates')):
         candidates.setdefault(joined(row['url']), {key: joined(value) for key, value in row.items()})
@@ -709,7 +754,8 @@ def run(ask, board, browser, limit, minutes):
                            {'urls': frozenset(urls), 'resumes': frozenset(resume_choices())}, 3600, materials=(material,))
     rows, unmatched = rows_by_url(judged, urls)
     field_shots = _field_shots(browser, rows, urls, shots, review_round)
-    run_fields = {'round': stamp, 'mode': ask['mode'], 'direction': ask['direction']}
+    run_fields = {'round': stamp, 'mode': ask['mode'], 'direction': ask['direction'],
+                  'rounds': [review_round.id, judged.id]}      # 程式讀那一頁的、agent 判斷這張的
     terms, rates, entries, rejected = round_terms(ask), browser.exchange_rates(), [], []
     for url, page in zip(urls, pages):
         row, issue = rows[url]

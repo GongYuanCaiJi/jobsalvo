@@ -13,6 +13,7 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 
 sys.path.insert(0, os.path.join(REPO, 'tools'))
 import autopilot as ap  # noqa: E402
 import board_doc as bd  # noqa: E402
+import board_status  # noqa: E402
 import delivery_state as ds  # noqa: E402
 import demo  # noqa: E402
 import form_record as fr  # noqa: E402
@@ -28,7 +29,7 @@ EXPECTED = {
     'G3 同一次填表不派第二次': 'OK',
 }
 FLOW = {'auto_prep': False, 'auto_advance': True, 'auto_fill': True, 'replies_at': ''}
-OK_STATUS = {'schema_version': 2, 'checked_links': True, 'issues': []}
+OK_STATUS = {'schema_version': board_status.SCHEMA_VERSION, 'issues': []}
 IDLE = {'built': 0.0, 'tried': 0.0, 'running': False}
 
 

@@ -12,7 +12,7 @@ permissions:
 jobs:
   tests:
     runs-on: ${{ github.event.repository.private && 'x99' || 'ubuntu-latest' }}
-    # 上限只防卡死,不是預期時間:單元測試約 3 分鐘(x99 同時 16 份),看板檢查再約 3 分鐘。
+    # 上限只防卡死,不是預期時間:單元測試約 3 分鐘(自架機器同時 16 份),看板檢查再約 3 分鐘。
     timeout-minutes: 30
     # 沒指定時 uv 用 runner 內建的 Python 3.12;3.12 帶分岔覆蓋率只能逐行追蹤,同一段驗收比 3.14 慢約 10 倍。
     # 3.14 起覆蓋率改用 sys.monitoring,幾乎不拖慢;跟 Mac 上開發用的同一版。
@@ -37,7 +37,7 @@ jobs:
               - 'pyproject.toml'
               - 'uv.lock'
               - '.github/workflows/tests.yml'
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: 安裝相依套件(uv 照 pyproject.toml / uv.lock,含開發用的 Playwright)
         run: |
           uv sync --frozen
@@ -51,7 +51,7 @@ jobs:
           test -s /tmp/smoke.pdf
       - name: 單元測試(帶分岔覆蓋率:沒測到的分岔列在這次執行的 Summary)
         env:
-          TEST_WORKERS: ${{ github.event.repository.private && '16' || 'auto' }}   # x99 實測 8、12、16、22 份:245、203、159、153 秒;再多幾乎不變快,留核心給片場
+          TEST_WORKERS: ${{ github.event.repository.private && '16' || 'auto' }}   # 自架機器實測 8、12、16、22 份:245、203、159、153 秒;再多幾乎不變快,留核心給片場
         # 本機同一組指令(不加 --frozen、不寫 Summary);設定(branch、只算 tools/、子程序也算)在 pyproject.toml 的 [tool.coverage]。
         # 測試沒過第一行就停,不出報告
         run: |
@@ -62,11 +62,11 @@ jobs:
         if: steps.changed.outputs.board == 'true'
         env:
           BOARD_CHECK_TRACES: ${{ runner.temp }}/board-check-traces
-          BOARD_CHECK_WORKERS: ${{ github.event.repository.private && '12' || '4' }}   # 分幾組同時跑:x99 實測 4、8、12 組:359、229、156 秒;GitHub 的機器 4 核用 4
+          BOARD_CHECK_WORKERS: ${{ github.event.repository.private && '12' || '4' }}   # 分幾組同時跑:自架機器實測 4、8、12 組:359、229、156 秒;GitHub 的機器 4 核用 4
         run: uv run --frozen python tools/board_check.py --quiet
       - name: 看板檢查失敗時,把那幾條的 Playwright 錄影存起來(在這次執行的 Artifacts 下載)
         if: failure() && steps.changed.outputs.board == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: board-check-traces
           path: ${{ runner.temp }}/board-check-traces
@@ -75,5 +75,4 @@ jobs:
         if: steps.changed.outputs.board == 'true'
         run: JOBSALVO_DEMO_EXTRA=400 uv run --frozen python tools/board_check.py --quiet --only 效能
 # 共用的檢查(pre-commit、gitleaks、Semgrep)在 ci.yml 呼叫共用 CI 跑;這裡只跑 jobsalvo 自己的單元測試和看板檢查。
-# 隱私掃描:字詞清單只放在本機 .git/info/private-words,不進版控,雲端沒有清單就跳過;
-# commit 前由 pre-commit 在本機掃,同步到公開鏡像前 mirror.yml 用密鑰裡的那份清單掃。
+# 隱私掃描:字詞清單只放在本機 .git/info/private-words,不進版控,雲端沒有清單就跳過;commit 前由 pre-commit 在本機掃。

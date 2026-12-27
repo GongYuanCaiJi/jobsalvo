@@ -159,7 +159,8 @@ def main(argv=None, browser=None) -> int:
     browser = browser or Real()
     output = os.environ['SYNC_TMP']
     os.makedirs(output, exist_ok=True)
-    started, rows = time.time(), {}
+    started = time.time()
+    rows: dict = {}
 
     def status(phase, total):
         import jobrun

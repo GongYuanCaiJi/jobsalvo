@@ -8,7 +8,7 @@ import iv_pack
 
 class SlotTest(unittest.TestCase):
     def test_slot_path_is_per_card_under_home(self):
-        p = iv_pack.slot_path('https://www.104.com.tw/job/96vzh', '/h')
+        p = iv_pack.slot_path('https://www.104.com.tw/job/abc', '/h')
         self.assertTrue(p.startswith('/h/平台履歷/') and p.endswith('.pdf'))
 
     def test_order_and_empty_platform_slot(self):
@@ -20,19 +20,19 @@ class SlotTest(unittest.TestCase):
             docs = [{'kind': 'resume', 'id': 'r', 'name': 'r', 'effective_path': os.path.join(home, 'own.pdf')},
                     {'kind': 'attachment', 'id': 'a', 'name': 'a', 'effective_path': os.path.join(home, 'att.pdf')}]
 
-            def fake_page(title, body, work, name):
-                seen.append(title)
+            def fake_page(text, work, name):
+                seen.append(text.split('\n')[0])
                 return os.path.join(home, name + '.pdf')
 
-            with mock.patch.object(iv_pack.iv_sheet, '_job', return_value={}), \
+            with mock.patch.object(iv_pack.iv_sheet, '_job', return_value={'id': 'https://www.104.com.tw/job/abc'}), \
                  mock.patch.object(iv_pack.ship, 'documents', return_value=docs), \
-                 mock.patch.object(iv_pack, '_empty_page', side_effect=fake_page), \
+                 mock.patch.object(iv_pack, '_page', side_effect=fake_page), \
                  mock.patch.object(iv_pack.iv_sheet, 'pdf_bytes', return_value=b'%PDF'), \
                  mock.patch.object(iv_pack.pdf_tools, 'merge',
                                    side_effect=lambda files, out: (seen.extend(os.path.basename(f) for f in files),
                                                                    open(out, 'wb').write(b'x'))):
-                iv_pack.pack_bytes({}, {}, 'https://www.104.com.tw/job/96vzh', home)
-        self.assertEqual(seen[0], '平台履歷:尚未放入')
+                iv_pack.pack_bytes({}, {}, 'https://www.104.com.tw/job/abc', home)
+        self.assertEqual(seen[0], '# 平台履歷:尚未放入')
         self.assertEqual(seen[1:], ['own.pdf', 'platform.pdf', 'att.pdf', 'memo.pdf'])
 
     def test_put_places_pdf_in_slot_and_rejects_non_pdf(self):

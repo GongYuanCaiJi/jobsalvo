@@ -9,7 +9,7 @@ import os
 from web.changelist import BETWEEN, ChangeList, Intended
 from web.marks import Mark, Source, joined, say, say_each
 from web.round import RoundRecord
-from web.seen import Seen, Status
+from web.seen import Seen, Status, route
 from web.sheet import Accept, Field, How, Sheet, Verdict, quote
 
 CODES = {Status.UNREADABLE: 'PAGE_UNREADABLE', Status.NO_TEXT: 'PAGE_NO_TEXT', Status.TOO_LONG: 'PAGE_TOO_LONG'}
@@ -61,7 +61,7 @@ def visual(changes: ChangeList, record: RoundRecord, intended: tuple[Intended, .
     shown = []
     for row in changes.intended:
         original = inputs[row.item]
-        entry = {'item': row.item, 'before': original.before or '', 'after': original.after or '',
+        entry: dict = {'item': row.item, 'before': original.before or '', 'after': original.after or '',
                  'marker': row.mark.text}
         reads = dict(row.mark.params) if row.mark.code == 'REMOVED_READ' else {}
         if reads and '沒比到' not in reads.values():
@@ -97,6 +97,7 @@ def report(changes: ChangeList, pages: tuple[Seen, ...], *, since_fill: bool) ->
     since_fill:填好後到現在那一份,變了就先標「填好後頁面有變化」;填表那一輪自己的紀錄不標。"""
     rows = [{'page_tab_id': pair.after._seen_tab, 'page_url': pair.after._seen_url,
              'page_title': pair.after._seen_title, 'title': pair.after._seen_title, 'compared': True,
+             'before_shot': pair.before._seen_shot, 'after_shot': pair.after._seen_shot,
              'changes': [{'before_parts': list(change.removed), 'after_parts': list(change.added)}
                          for change in pair.changes]}
             for pair in changes.compared if pair.changes]
@@ -111,8 +112,8 @@ def report(changes: ChangeList, pages: tuple[Seen, ...], *, since_fill: bool) ->
 
 # 填表交件單上的職缺檔案要求:要求原句是頁上原文,這一格的寫法跟讀法都在這裡(F-26)
 UNMET = Field('unmet', How.CITE, '職缺要求而你的檔案沒有的:引頁上的要求段落', many=True, sub=(
-    Field('quote', How.CITE, '職缺要求原句', accept=Accept(kinds=('line',), owner=None, value=None)),
-    Field('file', How.WORDS, '不符合的檔名'),
+    Field('quote', How.CITE, '職缺要求原句', accept=Accept(kinds=frozenset({'line'}), owner=None, value=None)),
+    Field('file', How.WORDS, '不符合的檔名(寫個別檔,不寫合併版)'),
     Field('act', How.ENUM, '處理方式', one_of=('drop', 'adapt')),
     Field('why', How.WORDS, '不符合的原因')))
 
@@ -171,6 +172,25 @@ def replies(sheet: Sheet, pages: tuple[Seen, ...]) -> list[dict]:
     return out
 
 
+# 應徵紀錄上寫著寄出哪一份履歷的那一段(P-23):寫法跟讀法都在這裡
+SENT_WITH = Field('sent_with', How.WORDS, '應徵紀錄上寫著那一次寄出哪一份履歷的卡;頁上沒寫、分不出是哪一份的不列', many=True, sub=(
+    Field('card', How.KNOWN, '卡片編號', known='cards', required=True),
+    Field('source', How.KNOWN, '來源名稱(照材料寫)', known='sources', required=True),
+    Field('profile', How.KNOWN, '是登記的哪一份平台履歷(照材料的編號寫)', known='profiles', required=True),
+    Field('quote', How.CITE, '寫著寄出哪一份的段落編號', required=True),
+    Field('date', How.WORDS, '那一次應徵的日期 YYYY-MM-DD', required=True)))
+
+
+def sent_with(sheet: Sheet, pages: tuple[Seen, ...]) -> list[dict]:
+    """只回核對得到的:卡、來源、哪一份都在清單上,引的那一段在頁上;頁上原字與那一頁網址當依據(basis)。"""
+    urls = {page._seen_tab: page._seen_url for page in pages}
+    cells = sheet.cells.get('sent_with')
+    return [{'card': row['card'].said, 'src': row['source'].said, 'profile': row['profile'].said, 'date': row['date'].said,
+             'basis': {'quote': quote(row['quote']), 'src': row['source'].said, 'link': urls[row['quote'].value.parts[0].owner]}}
+            for row in (cells if isinstance(cells, list) else ())
+            if all(row[key].verdict is Verdict.VERIFIED for key in ('card', 'source', 'profile', 'quote'))]
+
+
 def unread_rows(marks: tuple[Mark, ...]) -> list[dict]:
     """程式標的來源沒查過,寫成卡上 unchecked_sources 的一列(P-08–P-10)。"""
     return [{'source': params['name'], 'url': params['url'], 'by': 'program'}
@@ -199,7 +219,7 @@ def job_page(page: Seen) -> dict:
     """讀一個網址交給 agent 當職缺原文的樣子(客製、準備履歷):讀得到沒、只讀到部分的邊界、路徑、HTTP、原文、讀不到的原因。"""
     partial = page._seen_status is Status.TOO_LONG
     return {'readable': page._seen_status in (Status.READ, Status.TOO_LONG) and bool(page._seen_parts),
-            'partial': (page._seen_why or PARTIAL_NOTICE) if partial else '', 'via': page._seen_via,
+            'partial': (page._seen_why or PARTIAL_NOTICE) if partial else '', 'via': page._seen_via, 'route': route(page),
             'http_status': page._seen_raw.get('http_status') or 0, 'text': '\n'.join(page._seen_parts),
             'why': page._seen_why}
 

@@ -10,26 +10,16 @@ import prefs  # noqa: E402
 
 
 class LikeScores(unittest.TestCase):
-    def test_markdown_linked_targets_keep_the_legacy_score_order(self):
+    def test_the_company_name_does_not_count_as_a_liked_role(self):
+        """「最可能喜歡」比的是職稱和摘要,職稱連結的網址、公司名不算:同一家公司的另一種工作不會因為公司名排到前面。"""
         jobs = [
-            {'id': 'j0',
-             'target': 'Data Platform Engineer [source](https://retail.example.invalid/retail) · CloudWorks, Inc.',
-             'sum': {'bar': 'cloud network access control data', 'co': 'security network'}},
-            {'id': 'j1',
-             'target': 'Data Platform Engineer [source](https://cloud.example.invalid/cloud) · Greenfield GmbH',
-             'sum': {'bar': 'machine learning data cloud storage', 'co': 'retail crm'}},
-            {'id': 'j3',
-             'target': 'Retail Sales Manager [source](https://sales.example.invalid/data) · Greenfield GmbH',
-             'sum': {'bar': 'customer retention renewals support ticket', 'co': 'support security'}},
+            {'id': 'liked', 'target': '[Data Engineer](https://a.example.invalid/1) · Bluebird Retail'},
+            {'id': 'disliked', 'target': '[Store Clerk](https://b.example.invalid/2) · Greenfield GmbH'},
+            {'id': 'same_role', 'target': '[Data Engineer](https://c.example.invalid/3) · Greenfield GmbH'},
+            {'id': 'same_company', 'target': '[Store Clerk](https://a.example.invalid/4) · Bluebird Retail'},
         ]
-        fb = {'j0': {'s': 'like'}, 'j1': {'s': 'like'}, 'j3': {'s': 'dislike'}}
-
-        self.assertEqual(
-            prefs.card.legacy_score_name_parts(jobs[0], prefs.TITLE_KW),
-            ('Data Platform Engineer [source](https://retail.example.invalid/retail) · CloudWorks, Inc.',
-             'CloudWorks, Inc.'),
-        )
-        self.assertEqual(prefs.like_scores(fb, jobs), {'j0': 100, 'j1': 50, 'j3': 0})
+        got = prefs.like_scores({'liked': {'s': 'like'}, 'disliked': {'s': 'dislike'}}, jobs)
+        self.assertGreater(got['same_role'], got['same_company'])
 
     def test_card_reason_cleanup_does_not_depend_on_platform_names(self):
         self.assertEqual(prefs.his_words('我做過 Lever 表單串接'), '我做過 Lever 表單串接')

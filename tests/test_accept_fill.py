@@ -30,6 +30,7 @@ import ship
 import fill
 import form_plan
 import sync
+from web.outside import Real
 
 URL = 'https://jobs.example/jobs/1'
 TITLE, COMPANY = 'Engineer', 'Acme'
@@ -159,6 +160,14 @@ class StateTest(FillCase):
                 shown = ' '.join(self.card()['apply']['issues'])
                 expect(self, 'F-28' if outcome == 'other_job' else 'A-21', self.SAID[outcome] in shown, True, case)
 
+    def test_a_json_boolean_means_the_same_as_the_word(self):
+        """agent 把 true、false 寫成 JSON 布林值:跟寫成字一樣讀,誤按了送出照樣是結果不明,正常填好照樣停著等你(#895);
+        數字這類別的型別照舊不收。"""
+        for said, same, want in ((True, True, 'unsure'), (False, True, 'parked'), (False, False, 'stuck'), (0, True, 'stuck')):
+            self.start('todo')
+            self.go('fill', filled(lambda _p, said=said, same=same: sheet(submitted=said, same_job=same)))
+            expect(self, 'F-04 F-17', self.state(), want, (said, same))
+
     def test_submit_rounds_follow_the_agents_reading_and_the_verified_cite(self):
         receipt = 'Application received'
         for end, said in itertools.product(I.ENDS, I.SUBMIT_SAID):
@@ -189,6 +198,59 @@ class StateTest(FillCase):
             if want == 'unsure':        # 看板「幾月幾日按了送出」、查應徵進度從那天查起、等滿一小時,都讀這個時間
                 at = self.card()['apply']['submit_fail']['at']
                 expect(self, 'F-17', datetime.datetime.fromisoformat(at).date(), datetime.date.today(), case)
+
+
+    def test_the_could_not_send_report_closes_once_it_is_sent(self):
+        """確認送出 8 秒後沒送出去的那一則:回報上有去處,他照著再送,真的開始送過就收掉;這次也沒啟動就留著(#895)。"""
+        import board_server
+        receipt = 'Application received'
+        page = (form_tab(receipt),)
+        for end, left in ((I.HANDED, 0), (I.CRASHED, 0), (I.UNAVAILABLE, 1)):
+            self.confirmed()
+            approve = self.card()['approve']
+            with mock.patch.object(board_server, 'STATE', self.home.board), \
+                    mock.patch.object(board_server, 'start_run', return_value=(409, {'msg': '瀏覽器沒準備好'})):
+                board_server._send_confirmed(URL, approve['at'], approve['id'])
+            [asked] = agent_report.open_items(self.home.fb())
+            expect(self, '#895', agent_report.FROM.get(asked['from']), ['幫你填表', 'ship'], end)
+            self.go('submit', Script((('before', page), ('after', page)), lambda printed: {
+                'submitted': 'true', 'evidence': printed[-1].cite(receipt), 'needs_user': '', 'stopped': ''}, end))
+            expect(self, '#895', len(agent_report.open_items(self.home.fb())), left, end)
+
+    def test_a_submit_whose_agent_was_cut_off_is_never_sent_twice(self):
+        """送出那一輪 agent 開起來過才斷線、額度用完、登入失效:可能已經按了送出,不再派第二次、不換手,記成送出結果不明,
+        之後由查應徵進度去查;真的沒開起來才回你已確認(#895)。"""
+        import agent_run
+        import autopilot
+        import config as cf
+        agents = [{'id': name, 'runtime': 'codex', 'browser': True} for name in ('fake-agent', 'other')]
+        for said, pinned in itertools.product(('stream disconnected before completion', 'quota exceeded',
+                                               '401 unauthorized', None), (True, False)):
+            case = (said, pinned)
+            self.confirmed({} if pinned else {'apply': {k: v for k, v in APPLY.items() if k != 'agent_id'}})
+            clicks = []
+
+            def launch(_prompt, outfile, _repo, agent, said=said, clicks=clicks, **_kwargs):
+                if said is None:
+                    raise agent_run.AgentStartError('missing executable')
+                clicks.append(agent['id'])
+                with open(outfile, 'a', encoding='utf-8') as log:
+                    log.write(json.dumps({'type': 'turn.failed', 'error': {'message': said}}) + '\n')
+                return mock.Mock(pid=1)
+            browser = FakeBrowser()
+            browser.run_agent = Real(door=object()).run_agent
+            with mock.patch.dict(cf.C, {'agent': {'agents': agents}}), mock.patch.object(agent_run, 'launch', launch), \
+                    mock.patch.object(agent_run, 'SERVICE_RETRY_WAIT', 0), \
+                    mock.patch.object(agent_run, 'wait_done', lambda *_a: [agent_run.AgentResult('failed', 1, 1)]):
+                self.go('submit', browser=browser)
+            expect(self, 'F-17', (len(clicks), self.state()), (0, 'confirmed') if said is None else (1, 'unsure'), case)
+            if said:
+                import board_doc
+                board_doc.set_fb(lambda fb: fb.update(__auto__={}), live=self.home.board)
+                later = datetime.datetime.now() + datetime.timedelta(hours=2)
+                planned = autopilot.plan(board_doc.load(self.home.board)['data'], self.home.fb(), now=later, running={},
+                                         cfg={'auto_fill': True})
+                expect(self, 'F-17', (planned['unsure'], planned['fill']), (URL, []), case)
 
 
 class ApplyRecordTest(FillCase):
@@ -306,6 +368,24 @@ class PageStateTest(FillCase):
                    case)
 
 
+    def test_each_change_carries_the_before_and_after_screenshots_the_program_took(self):
+        """每一處改動旁邊開得到程式拍改前、改後那兩刻的截圖;那一邊沒拍到就不附連結(#768、ADR-0009)。"""
+        import next_step
+        for before_shot, after_shot in itertools.product(I.SHOTS, repeat=2):
+            case = (before_shot, after_shot)
+            self.start('todo')
+            self.go('fill', filled(before=(form_tab(TITLE, QUESTION, shot=before_shot),),
+                                   after=(form_tab(TITLE, QUESTION, ANSWER, shot=after_shot),)))
+            changed = [row for row in next_step.card(self.home.fb(), URL)['view']['evidence']
+                       if '改後：' + ANSWER in row.get('full', '')]
+            expect(self, '#768', len(changed), 1, case)
+            links = {label: evidence.path(URL, name, self.home.board) for name, label in changed[0]['shots']}
+            expect(self, '#768', {label: '-before-' in os.path.basename(path or '') for label, path in links.items()},
+                   {label: label == '改前截圖' for label, shot in (('改前截圖', before_shot), ('改後截圖', after_shot))
+                    if shot == I.SHOTS[0]}, case)
+            expect(self, '#768', all(path and os.path.isfile(path) for path in links.values()), True, case)
+
+
 class FieldTest(FillCase):
     """F-05、F-06、F-08、F-25:每一格照原字記進卡上的表單;新答案標推論、附那一刻拍到有那一題的頁;
     題目一字不差才接到答案庫同一條;答案有沒有一字不差在頁上照實標。"""
@@ -373,10 +453,10 @@ class FormRecordTest(FillCase):
             {'q': 'Visa', 'src': 'bank', 'k': keys[4]}]})
         expect(self, 'F-08', fb['__ans__'], [
             BANK[0],
-            {'k': keys[2], 'q': 'Why us', 'v': 'Robots', 'why': '履歷', 'kind': 'txt', 'zh': '機器人', 'pj': 1, 'inf': today,
+            {'k': keys[2], 'q': 'Why us', 'v': 'Robots', 'why': '履歷', 'kind': 'txt', 'zh': '機器人', 'pj': 1, 'inf': today, 'rv': ['one'],
              'ev': fb[URL]['apply']['ev']},
-            {'k': keys[3], 'q': 'Hidden', 'v': 'X', 'why': 'w', 'zh': '叉', 'inf': today, 'noev': '這一輪程式拍到的頁上沒有這一題'},
-            {'k': keys[4], 'q': 'Visa', 'v': 'No', 'why': 'w', 'zh': '否', 'inf': today, 'noev': '這一輪程式拍到的頁上沒有這一題'}])
+            {'k': keys[3], 'q': 'Hidden', 'v': 'X', 'why': 'w', 'zh': '叉', 'inf': today, 'rv': ['one'], 'noev': '這一輪程式拍到的頁上沒有這一題'},
+            {'k': keys[4], 'q': 'Visa', 'v': 'No', 'why': 'w', 'zh': '否', 'inf': today, 'rv': ['one'], 'noev': '這一輪程式拍到的頁上沒有這一題'}])
 
     def test_an_empty_choice_is_listed_as_said(self):
         self.start('todo')
@@ -495,6 +575,45 @@ class AttentionTest(FillCase):
         expect(self, '#807', lines, [('這一輪沒做完，Agent 下一輪會自動重做（已連續 1 輪沒做完，3 輪才找你）', 'redo', 0),
                                      ('這一輪沒做完，Agent 下一輪會自動重做（已連續 2 輪沒做完，3 輪才找你）', 'redo', 0), (None, 'bad', 1)])
 
+    def cut(self, how):
+        """填到一半斷掉:程式出錯(error)、行程被殺或重開機(died)、他按了停止(stopped)。後兩種由看板收尾。"""
+        import delivery_core
+
+        def broken(*_args, on_workspace, **_kwargs):
+            on_workspace({'id': 7, 'name': 'accept', 'page': 'p1'})
+            raise RuntimeError('ego 斷線') if how == 'error' else KeyboardInterrupt
+        with mock.patch.object(fill, 'run_round', broken), contextlib.suppress(KeyboardInterrupt):
+            fill.main(['--stage', 'fill', '--url', URL, '--board', self.home.board], browser=FakeBrowser())
+        delivery_core.settle_board(self.home.board, lambda: {'running': False, 'phase': how})
+
+    def planned(self):
+        """自動流程這一輪會填哪幾張;填了就照真的那樣把記號記下來(同一個記號只填一次)。"""
+        import autopilot
+        import board_doc
+        doc = board_doc.load(self.home.board)
+        plan = autopilot.plan(doc['data'], json.loads(doc['fb']), running={}, cfg={'auto_fill': True, 'fill_max': 5})
+        board_doc.set_fb(lambda fb: fb['__auto__'].update(tried=[*fb['__auto__'].get('tried', []), *plan['tried']]),
+                         live=self.home.board)
+        return plan['fill']
+
+    def test_a_round_cut_off_halfway_is_refilled_too(self):
+        """填表途中程式出錯、行程被殺或重開機:也是沒做完,下一輪自動重填,連續 3 輪才找他;他按停止的不算、不自動重填(#895)。
+        斷掉那一輪開的工作區照樣記著,重填時才收得掉。"""
+        for how in ('error', 'died'):
+            self.seed()
+            seen = [self.planned()]
+            for _ in range(3):
+                self.cut(how)
+                expect(self, '#895', self.card()['apply'].get('workspace'), {'id': 7, 'name': 'accept', 'page': 'p1'}, how)
+                seen.append((self.state(), self.planned(), len(agent_report.todo(self.home.fb()))))
+            expect(self, '#807', seen, [[URL], ('stuck', [URL], 0), ('stuck', [URL], 0), ('stuck', [], 1)], how)
+            [asked] = agent_report.todo(self.home.fb())
+            expect(self, '#807', asked['msg'].splitlines()[0], f'填表「{TITLE} - {COMPANY}」連續 3 輪沒做完：', how)
+        self.seed()
+        self.cut('died')
+        self.cut('stopped')
+        expect(self, '#807', (self.state(), self.planned(), len(agent_report.todo(self.home.fb()))), ('stuck', [], 0), 'stopped')
+
     def test_a_round_the_user_stopped_is_not_refilled_by_itself(self):
         """他自己停掉的那一輪:不算一輪,自動流程也不接著重填(停了就是他要接手)。"""
         import next_step
@@ -527,6 +646,55 @@ class FormPlanTest(FillCase):
             # 列給 agent 的每一格一行(form_plan.render:「- 你處理 | …」「- 頁面已有值 | …」);開頭那行只是計數
             expect(self, 'F-01', ('- 你處理 |' in browser.outputs[0], '- 頁面已有值 |' in browser.outputs[0]),
                    (kind in ('blank_spaced', 'no_label', 'choice'), kind == 'has_value'), kind)
+
+    def test_an_answer_inferred_from_one_resume_is_not_typed_into_a_card_sending_another(self):
+        """#441:agent 照一份履歷推的答案,他確認過之後也不直接套進寄另一份履歷的卡;agent 判斷合用才接著用。"""
+        import board_doc
+        import config as cf
+        q, said = 'Relevant work', 'I audited an exchange'
+        settings = self.home.settings
+        settings['resume']['resumes'].append(dict(settings['resume']['resumes'][0], id='two', name='另一份'))
+        with open(os.path.join(self.home.home, cf.NAME), 'w', encoding='utf-8') as target:
+            json.dump(settings, target, ensure_ascii=False)
+        cf.reload(self.home.home)
+        self.start('todo', bank=[])
+        page = (form_tab(f'{TITLE} at {COMPANY}', q, said),)
+        self.go('fill', filled(lambda _p: sheet(fields=[{'q': q, 'src': 'bank', 'value': said, 'zh': '我審過交易所', 'why': '履歷'}]),
+                               after=page))
+        bank = [{key: value for key, value in dict(row, at='2026-01-02').items() if key != 'inf'}
+                for row in self.home.fb()['__ans__']]          # 他按了確認
+        for resume, typed in (('one', True), ('two', False), ('two', True)):
+            self.start('todo', {'resume_id': resume}, bank=bank)
+            browser = FakeBrowser(filled(lambda _p: sheet(fields=[{'q': q, 'src': 'bank', 'k': bank[0]['k'], 'value': said}]),
+                                         after=page, extra=(('tool', lambda b: self.plan(b)),)))
+            browser.forms['7:p1'] = {'fields': [{'type': 'text', 'label': q, 'value': '', 'backend': 'b1'}], 'lines': [q]}
+            self.go('fill', browser=browser)
+            expect(self, '#441', (bool(browser.filled), form_record.OTHER_VERSION in browser.outputs[0],
+                                  form_record.OTHER_VERSION in browser.prompts[0]), (typed, not typed, not typed), (resume, typed))
+            bank = self.home.fb()['__ans__']           # 第二輪 agent 判斷合用、接著用同一條:之後兩份履歷都直接填
+        board_doc.set_fb(lambda fb: form_record.redo(fb, bank[0]['k']), live=self.home.board)
+        expect(self, '#441', 'rv' in self.home.fb()['__ans__'][0], False)
+
+    def test_a_value_copied_from_another_resume_is_not_typed_into_this_card(self):
+        """別張卡照它那份履歷直接填的值(src=rz),這張寄同一份履歷才沿用,寄另一份就列給 agent(#895);寄出的那張看寄出的是哪一份。"""
+        import board_doc
+        import config as cf
+        other, q = 'https://jobs.example/jobs/2', 'Current job title'
+        settings = self.home.settings
+        settings['resume']['resumes'].append(dict(settings['resume']['resumes'][0], id='two', name='另一份'))
+        with open(os.path.join(self.home.home, cf.NAME), 'w', encoding='utf-8') as target:
+            json.dump(settings, target, ensure_ascii=False)
+        cf.reload(self.home.home)
+        for theirs, typed in (({'resume_id': 'one'}, True), ({'resume_id': 'two'}, False),
+                              ({'resume_id': 'one', 'app': 'sent', 'sent_v': LANG + '-two'}, False)):
+            self.start('todo', {'resume_id': 'one'})
+            board_doc.set_fb(lambda fb, theirs=theirs: fb.update({other: dict(
+                {'app': 'ship', 'form': {'f': [{'q': q, 'src': 'rz', 'v': 'Senior Engineer'}]}}, **theirs)}), live=self.home.board)
+            browser = FakeBrowser(filled(extra=(('tool', lambda b: self.plan(b)),)))
+            browser.forms['7:p1'] = {'fields': [{'type': 'text', 'label': q, 'value': '', 'backend': 'b1'}], 'lines': [q]}
+            self.go('fill', browser=browser)
+            asked = any(line.startswith('- 你處理 |') and q in line for line in browser.outputs[0].splitlines())
+            expect(self, '#895', (bool(browser.filled), asked), (typed, not typed), theirs)
 
     def plan(self, browser):
         import contextlib
@@ -589,7 +757,7 @@ class FormPlanToolTest(FillCase):
                                    {'q': '', 'src': 'bank', 'k': 'k9'}, {'q': 'Phone', 'src': 'rz', 'v': '0912'},
                                    {'q': 'Q12', 'src': 'bank', 'k': 'k4'}, {'q': 'Lost', 'src': 'bank'}]}},
               '__ans__': copy.deepcopy(self.TOOL_BANK)}
-        self.home.write_board([JOB, {'id': other, 'target': 'Other'}], fb)
+        self.home.write_board([JOB, {'id': other, 'target': 'Other', 'resume': JOB['resume']}], fb)     # 寄同一份履歷
         browser = FakeBrowser()
         browser.forms['7:p1'] = {'fields': copy.deepcopy(self.FIELDS if fields is None else fields),
                                  'lines': ['Name', 'Your name']}
@@ -611,7 +779,7 @@ class FormPlanToolTest(FillCase):
             [('7:p1', [{'backend': 'b3', 'how': 'text', 'value': '是'}, {'backend': 'b5', 'how': 'text', 'value': '台中'}])],
             ['程式只填空白文字欄:2;頁面已有值:0;需要你處理:1。既有值只列出觀察,不判斷是否符合答案。',
              '- 填空白欄 | 題目「Q4」(格子:Q4,text) → 是', '- 填空白欄 | 題目「City」(格子:City,text) → 台中',
-             '- 你處理 | 格 #1 題目「期望薪資」(格子:期望薪資,text):答案庫和以前的表單都沒有一字不差的這一題',
+             '- 你處理 | 格 #1 題目「期望薪資」(格子:期望薪資,text):常用答案和以前的表單都沒有一字不差的這一題',
              '交件單 fields 裡程式配好的這幾格可以直接用(程式配不到的你自己補):',
              json.dumps([{'q': 'Q4', 'src': 'bank', 'k': 'k4'}, {'q': 'City', 'src': 'rz', 'value': '台中'}], ensure_ascii=False)]))
         with self.assertRaises(SystemExit) as wrong:
@@ -623,8 +791,8 @@ class FormPlanToolTest(FillCase):
 
     def test_every_way_the_agent_calls_the_form_tool(self):
         import json
-        bilingual = '答案庫這一條有兩種文字,這一頁用哪一種由你判斷(--lang zh 或 --lang en)'
-        waiting = '答案庫這一條還在等確認或要重翻'
+        bilingual = '常用答案這一條有兩種文字,這一頁用哪一種由你判斷(--lang zh 或 --lang en)'
+        waiting = '常用答案這一條還在等確認或要重翻'
         same = [('Q4', 'text', '是', 'b3', 'k4'), ('Name', 'text', 'Ann', 'b4', None), ('City', 'text', '台中', 'b5', None),
                 ('Q7', 'text', '只有中文', 'b14', 'k8'), ('Q8', 'text', 'Remote', 'b15', 'k11'),
                 ('Q9', 'text', 'Full-time / Part-time', 'b16', 'k12'), ('Q10', 'select-one', 'B', 'b17', 'k13'),
@@ -643,15 +811,15 @@ class FormPlanToolTest(FillCase):
                                for q, _t, v, _b, k in rows] + [{'q': 'Phone', 'src': 'rz', 'value': '0912'}], ensure_ascii=False)
 
         def lines(rows, auth, both_open=True):
-            asks = [f'- 你處理 | 格 #1 題目「Q1」(格子:Q1,text):{bilingual};答案庫原文:en: Yes | zh: 是'] * both_open + [
+            asks = [f'- 你處理 | 格 #1 題目「Q1」(格子:Q1,text):{bilingual};常用答案原文:en: Yes | zh: 是'] * both_open + [
                 f'- 你處理 | 格 #2 題目「Q2」(格子:Q2,text):{waiting}'] + [
-                f'- 你處理 | 格 #3 題目「Q3」(格子:Q3,text):{bilingual};答案庫原文:zh: 台北 | en: Taipei'] * both_open + [
+                f'- 你處理 | 格 #3 題目「Q3」(格子:Q3,text):{bilingual};常用答案原文:zh: 台北 | en: Taipei'] * both_open + [
                 '- 你處理 | 格 #7 題目「Q4」(格子:Q4,text):這一格頁上鎖住(停用),程式不填',
-                f'- 你處理 | 格 #9 題目「Auth」(格子:auth,radio):請依題目和頁面內容處理選項;選項:Yes / No;答案庫原文:{auth}',
+                f'- 你處理 | 格 #9 題目「Auth」(格子:auth,radio):請依題目和頁面內容處理選項;選項:Yes / No;常用答案原文:{auth}',
                 '- 你處理 | 格 #11 沒有題目名稱(格子:,text):瀏覽器沒給這一格題目名稱;題目是哪一句由你看頁面判斷;這一格前面的字:「Your name」',
                 f'- 你處理 | 格 #13 題目「Q5」(格子:Q5,select-one):{waiting}', f'- 你處理 | 格 #14 題目「Q6」(格子:Q6,text):{waiting}',
                 '- 你處理 | 格 #23 題目「Consent」(格子:I agree,checkbox):請依題目和頁面內容處理選項;選項:I agree;目前選中:I agree;'
-                '答案庫原文:I agree',
+                '常用答案原文:I agree',
                 '- 你處理 | 格 #24 沒有題目名稱(格子:,text):瀏覽器沒給這一格題目名稱;題目是哪一句由你看頁面判斷']
             return [f'程式只填空白文字欄:{len(rows)};頁面已有值:1;需要你處理:{len(asks)}。既有值只列出觀察,不判斷是否符合答案。',
                     *fill_lines(rows), '- 頁面已有值 | 題目「Phone」: 0912', *asks,
@@ -759,6 +927,47 @@ class UploadTest(FillCase):
             expect(self, 'F-15', observed.get(f'上傳檔:{names[0]}'),
                    (FOUND if uploaded == 'same_name' else NOT_FOUND) if uploaded != 'none' else None, uploaded)
             expect(self, 'F-07', self.card()['apply']['uploaded'], [names[0]] if uploaded != 'none' else [], uploaded)
+
+
+class MergedFileTest(FillCase):
+    """GLOSSARY「上傳欄規則」:只有一格能放履歷時放合併版。建好的「要寄的檔案」照送出檔名連路徑交給 agent,傳合併版不算傳錯檔(#895)。"""
+
+    def package(self, files, merged):
+        import card_identity
+        import config as cf
+        folder = os.path.join(cf.SHIP_DIR, f'card-{card_identity.card_id_from_url(URL)}')
+        shutil.rmtree(folder, ignore_errors=True)
+        os.makedirs(folder)
+        for name in (*files, *([merged] if merged else [])):
+            pathlib.Path(folder, name).write_bytes(b'%PDF-1.4')
+        pathlib.Path(folder, 'ship.json').write_text(json.dumps({
+            'files': files, 'merged': merged, 'variant': 'one', 'lang': LANG,
+            'sources': dict(zip([row['id'] for row in ship.source_items(JOB, self.home.fb())], files))}), encoding='utf-8')
+        return folder
+
+    def test_the_built_files_and_the_merged_pdf_are_handed_to_the_agent(self):
+        for merged in ('Ann-CV+1.pdf', None):
+            self.start('todo')
+            folder = self.package(['Ann-CV.pdf', 'report.pdf'], merged)
+            page = (form_tab(f'{TITLE} at {COMPANY}', f'已上傳 {merged}'),)
+            _code, browser = self.go('fill', filled(lambda _p, name=merged: sheet(uploaded=[{'name': name}] if name else []),
+                                                    after=page))
+            given = sections(browser.prompts[0])['材料']
+            for name in ('Ann-CV.pdf', 'report.pdf', *([merged] if merged else [])):
+                expect(self, 'F-07', f'- {name}: {os.path.join(folder, name)}' in given, True, (merged, name))
+            expect(self, 'F-07', '(還沒有合併版)' in given, merged is None, merged)
+            if merged:
+                expect(self, 'F-15', ({row['q']: row['marker'] for row in self.card()['apply']['field_observations']},
+                                      [m['text'] for m in self.card()['apply']['fill_changes']['marks'] if m['code'] == 'SAID_VS_ACTUAL'],
+                                      self.state()), ({f'上傳檔:{merged}': FOUND}, [], 'parked'), merged)
+
+    def test_without_attachments_the_resume_is_the_merged_file(self):
+        self.home.board = os.path.join(self.home.home, 'copy.html')
+        self.start('todo', {'drop_att': {'report': '只收履歷'}})
+        self.package(['Ann-CV.pdf'], 'merged.pdf')
+        _code, browser = self.go('fill', filled())
+        given = sections(browser.prompts[0])['材料']
+        expect(self, 'F-07', ('(這張沒有附件，履歷那一份就是)' in given, 'merged.pdf' in given), (True, False))
 
 
 class ListedNameTest(FillCase):
@@ -989,6 +1198,14 @@ class CardKeepTest(FillCase):
         expect(self, 'F-27', (entry['read'], entry.get('name')), (PROFILE_URL, None))
         expect(self, 'F-18', self.home.jobs()[URL], JOB)
 
+    def test_a_page_for_another_job_does_not_rename_the_card(self):
+        """申請連結被導到同公司的別的職缺:agent 說不是這一個,就算那一頁的職稱、公司都引對了,卡名也不照那一頁改(#895)。"""
+        self.start('todo')
+        after = (form_tab('Engineer II', COMPANY, QUESTION),)
+        self.go('fill', filled(lambda p: sheet(same_job='false', posting=p[-1].cite('Engineer II'), company=p[-1].cite(COMPANY)),
+                               after=after))
+        expect(self, 'F-18', (self.state(), self.home.jobs()[URL]), ('stuck', JOB))
+
 
 class RefillTest(FillCase):
     """F-21、F-23:這一輪跑的時候改了的答案重新標待重打、確認擋住;送出結果不明與換履歷的記號寫回時不消失。"""
@@ -1124,6 +1341,33 @@ class StatusTest(FillCase):
             expect(self, 'I-04', by, {'fill'}, case)
             os.remove(board_doc.journal_path(self.home.board))
 
+    def test_a_card_that_cannot_start_does_not_take_a_place_in_the_round(self):
+        """不能開始這一階段的卡(填表、修改:已投出;送出:停著還沒確認、確認之後答案改過)排在前面,也不選進這一輪:
+        跑一張跑的是後面能跑的那張,這一輪照常成功(#806)。"""
+        ready = {'apply': copy.deepcopy(APPLY), 'form': {'plat': PLATFORM, 'f': FORM_ROWS, 'at': 'T0'}}
+        import board_doc
+        for stage, blocked, approved in (('fill', 'sent', False), ('fix', 'sent', False), ('submit', 'parked', False),
+                                         ('submit', 'confirmed', True)):
+            case = (stage, blocked, approved)
+            self.board()
+
+            def seed(fb):
+                fb[URL].update(copy.deepcopy(ready), ds=blocked)
+                if stage == 'fix':
+                    fb[self.OTHER].update(copy.deepcopy(ready), ds='parked')
+                if stage == 'submit':
+                    fb[self.OTHER].update(copy.deepcopy(ready), ds='confirmed')
+                    fb[self.OTHER]['approve'] = form_record.approval(fb, self.OTHER, '2026-01-03')
+                if approved:                                              # 確認過,之後表單又多一題:確認作廢
+                    fb[URL]['approve'] = form_record.approval(fb, URL, '2026-01-03')
+                    fb[URL]['form']['f'].append({'q': 'Notice period', 'src': 'rz', 'v': 'Two weeks'})
+            board_doc.set_fb(seed, live=self.home.board)
+            before = self.home.fb()[URL]
+            code = fill.main(['--stage', stage, '--limit', '1', '--board', self.home.board,
+                              *(['--note', '請改成英文'] if stage == 'fix' else [])], browser=FakeBrowser(filled()))
+            expect(self, 'F-29', (code, [row['url'] for row in self.status()['results']], self.home.fb()[URL]),
+                   (0, [self.OTHER], before), case)
+
     def test_the_real_browser_opens_where_the_card_left_off(self):
         from unittest import mock
         self.start('parked', {'apply': copy.deepcopy(APPLY), 'form': {'plat': PLATFORM, 'f': FORM_ROWS, 'at': 'T0'}})
@@ -1170,6 +1414,15 @@ class SubmitRecordTest(FillCase):
     """F-16、F-17:送出那一輪的紀錄:送出了記在 apply.sent(agent 說的、引的段、程式讀到、要本人處理的、停在哪),
     沒送出卡回卡住、要本人處理的與停在哪列在卡上。"""
 
+    def kept(self, rounds, shot, case):
+        """卡上記著送出那一輪和送出後那一頁的截圖;之後再填很多次,看板照樣打得開(#784)。"""
+        import evidence
+        with mock.patch.object(evidence, 'KEEP', 1):
+            for _ in range(3):
+                evidence.Round('fill', 'fill', board=self.home.board)
+        expect(self, 'F-16', [bool(evidence.round_dir(URL, name, self.home.board)) for name in rounds], [True], case)
+        expect(self, 'F-16', shot is None or bool(evidence.path(URL, shot, self.home.board)), True, case)
+
     def test_what_the_submit_round_leaves_on_the_card(self):
         receipt = 'Application received'
         form = {'plat': PLATFORM, 'f': FORM_ROWS, 'at': 'T0'}
@@ -1188,6 +1441,8 @@ class SubmitRecordTest(FillCase):
             with open(board_doc.journal_path(self.home.board), encoding='utf-8') as marks:
                 expect(self, 'I-04', {json.loads(line).get('by') for line in marks}, {'fill'}, said)
             card = self.card()
+            left = card['apply'].get({'true': 'sent', 'uncited': 'submit_fail'}.get(said))
+            self.kept(left.pop('rounds') if left else card['apply'].pop('submit_rounds'), left and left.pop('ev'), said)
             if said == 'true':
                 at = card['apply']['sent'].pop('at')
                 expect(self, 'F-16', (card, datetime.datetime.fromisoformat(at).date()), ({
@@ -1237,6 +1492,13 @@ class NotesTest(FillCase):
         expect(self, 'A-39', [n['text'] for n in website_notes.for_url('https://other.example/z')], ['別站'])
         round_id = self.card()['apply']['round_id']
         expect(self, 'A-38', {(n['card_id'], n['round_id']) for n in kept if n.get('author') != 'user'}, {(URL, round_id)})
+        import evidence
+        self.start('todo')          # 卡重填、清過舊的證據之後,筆記上「開啟這輪證據」還是打得開(#784)
+        with mock.patch.object(evidence, 'KEEP', 1):
+            for _ in range(3):
+                evidence.Round('fill', 'fill', board=self.home.board)
+        note = website_notes.for_url('https://other.example/z')[0]
+        expect(self, 'A-38', bool(evidence.round_dir(note['card_id'], note['round_id'], self.home.board)), True)
         self.start('todo')
         _code, browser = self.go('fill', filled())
         given = re.search(r'使用者寫的網站筆記:\n(.*)', browser.prompts[0]).group(1)
@@ -1251,6 +1513,8 @@ class PromptTest(FillCase):
 
     LIMITS = ('依材料與使用者答案填表。只讀材料列出的履歷、附件與平台履歷；不新增、替換或改寫個人資料。',
               '直接上傳只能用這張卡列出的個別檔案整套，或合併版單一檔案，不混用；不自行產檔、合併或另找檔案。',
+              '檔案欄只有履歷一格、或只有履歷和求職信兩格而沒有附件格時，履歷那格放合併版、求職信那格留空；'
+              '求職信是文字框時才填文字。不另組求職信，也不把履歷放進求職信那格。',
               '不輸入密碼。', 'fill 與 fix 不按送出; submit 只在使用者確認後送出。',
               '填表交件要說明實際改了哪些欄位;不確定或未完成時照實交件。')
 
@@ -1299,6 +1563,15 @@ class PromptTest(FillCase):
             prompts.append(browser.prompts[0])
         expect(self, 'F-02', (prompts[1] == prompts[0], re.findall(r'AGENT-\w+', prompts[1])), (True, []))
 
+    def test_the_agent_is_told_where_the_job_was_found(self):
+        """表單問「從哪裡得知這個職缺」時答得出來,不用留給使用者(#767);找缺 agent 自己寫的經過(via)不交(#831)。"""
+        for src, said in (({'mode': 'deep', 'site': 'boards.example', 'via': 'AGENT-VIA'}, 'boards.example（在網路上搜到的）'),
+                          ({'mode': 'add', 'site': 'boards.example'}, 'boards.example（使用者自己貼的網址）'), (None, PLATFORM)):
+            self.start('todo', job={'src': src} if src else None)
+            _code, browser = self.go('fill', filled())
+            given = sections(browser.prompts[0])['材料']
+            expect(self, 'F-02', (f'這個職缺從哪裡得知:\n{said}\n' in given, 'AGENT-VIA' in given), (True, False), said)
+
     def test_brief_carries_the_material_and_is_recorded(self):
         import config as cf
         import evidence
@@ -1323,8 +1596,9 @@ class PromptTest(FillCase):
             _code, browser = self.go('fill' if how == 'bare' else how, script, note='改一下' if how == 'fix' else '')
             got = sections(browser.prompts[0])
             materials = {'職缺網址': URL, '卡片上的職缺': f'{TITLE} - {COMPANY}', **dict(wanted),
+                         '這個職缺從哪裡得知': PLATFORM, '合併版單一檔案（履歷接上全部附件）': '(還沒有合併版)',
                          '答案與履歷材料': form_record.shared_text(fb)}
-            order = ('職缺網址', '卡片上的職缺', '要送的檔案', '履歷與附件材料檔案', '答案與履歷材料', '平台履歷名稱',
+            order = ('職缺網址', '卡片上的職缺', '這個職缺從哪裡得知', '要送的檔案', '履歷與附件材料檔案', '合併版單一檔案（履歷接上全部附件）', '答案與履歷材料', '平台履歷名稱',
                      '其他已登記的平台履歷頁', '待重翻的答案', '使用者寫的網站筆記', '修改說明', '使用者填表規則')
             expect(self, 'F-02', got, {
                 '目標': '依使用者確認送出這張申請。' if how == 'submit' else '完成這張卡的申請表',
@@ -1616,6 +1890,20 @@ class ParallelTest(FillCase):
                              [(entry['k'], entry.get('v'), entry.get('tr')) for entry in out['bank']])
         expect(self, 'F-21', seen[3], seen[1], 'same as one by one')
         expect(self, 'F-21', seen[3], ([[None, None]] * 3, [('k1', 'Yes, authorized', None)]), 'nobody asked to retype')
+
+    def test_a_round_naming_two_cards_fills_only_those_two(self):
+        """自動流程一次點名兩張(#445):照看板組的指令跑,只填這兩張,進度檔記著是哪兩張。"""
+        import board_server
+        flight = self.Flight(2)
+        self.board(3)
+        named = [self.URLS[0], self.URLS[2]]
+        browsers = {url: FakeBrowser(self.card_script(n, flight)) for n, url in enumerate(self.URLS)}
+        with mock.patch.object(board_server, 'is_real', lambda: True), mock.patch.object(board_server, 'STATE', self.home.board):
+            argv = board_server.run_argv('apply', {'stage': 'fill', 'urls': named})[2:]
+        fill.main(argv, browser=browsers.__getitem__)
+        fb, status = self.home.fb(), self.home.status_file('apply')
+        expect(self, 'F-16', ([fb[url]['ds'] for url in self.URLS], flight.peak, status['url'], status['urls']),
+               (['parked', 'todo', 'parked'], 2, '', named), 'two named cards')
 
     def test_any_kind_of_error_on_one_card_is_written_on_that_card_and_the_others_still_run(self):
         import delivery_core

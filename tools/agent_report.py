@@ -25,11 +25,15 @@ import board_doc as bd      # noqa: E402
 REPORT_FROM_ENV = 'JOBSALVO_REPORT_FROM'
 # 幫你填表那個流程的來源代號。存在資料裡的是舊叫法「代投」(舊回報也這樣存,改掉要搬資料);看板照 GLOSSARY 顯示「幫你填表」
 FROM_APPLY = '代投'
+# 要寄的檔案做不成那一則的來源代號,同樣是舊叫法:照它才收得掉升級前存下來、還開著的那幾則
+FROM_SHIP = '可投遞夾建置'
 # 回報來源是存在資料裡的代號(舊的回報也是這樣存的):畫面上照 GLOSSARY 現在的叫法,和「去看」跳到哪一頁(看板照這份畫)
 FROM = {'找新職缺': ['找新職缺', 'discover'], '逐張判斷': ['逐張判斷', 'discover'], '跑準備區': ['跑準備區', 'prep'],
         '平台履歷同步': ['全部同步', 'cfg'],
-        '查回音': ['查應徵進度', 'sent'], FROM_APPLY: ['幫你填表', 'ship']}
+        '查回音': ['查應徵進度', 'sent'], '查應徵進度': ['查應徵進度', 'sent'], FROM_APPLY: ['幫你填表', 'ship'],
+        FROM_SHIP: ['要寄的檔案']}
 RETRY = '__retry__'    # 每件事連續沒做完幾輪:{件: 輪數}
+FILL_NEED = '照上面處理好，再按「幫你填表」'      # 看板照 GLOSSARY 換成卡上那顆鈕的名字(board.js ibText)
 RETRY_ROUNDS = 3       # 本地規則:連續幾輪沒做完才告訴他;主流沒有適用的數字(docs/research/board-decision-load.md)
 
 
@@ -76,6 +80,16 @@ def settle(fb, src, scope, marks, *, head, need, job='', url='', now=None):
         it['at'] = now
         _show(it)
     return rounds
+
+
+def settle_fill(fb, card_id, job, marks, stopped=False):
+    """填表這張做完一輪、或做到一半斷掉(settle)。stopped:他自己停掉的不算一輪,也不自動重填(他要接手),之後再沒做完從頭數。"""
+    import card_title
+    if stopped:
+        (fb.get(RETRY) or {}).pop('fill:' + card_id, None)
+        return
+    settle(fb, FROM_APPLY, 'fill:' + card_id, marks, job=card_id,
+           head=f'填表「{card_title.name(job) or card_id}」', need=FILL_NEED)
 
 
 def _host(url):

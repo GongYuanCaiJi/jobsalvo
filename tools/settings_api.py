@@ -131,6 +131,7 @@ def get(board=None):
     preferences_custom, preferences_agent = prefs.note_sections()
     C = cf.C
     import profile_sync
+    import resume_langs
     render_warnings = markdown_warnings()
     return {
         'settings': cf.user_settings(),
@@ -153,6 +154,7 @@ def get(board=None):
         'service': os.path.exists(__import__('install_service').plist_path()),
         'render_warnings': render_warnings,
         'profile_status': profile_sync.status(board),
+        'lang_behind': resume_langs.all_behind(),
         'git_history': _git_history_status(),
         'version': version(),          # 放最後:上面讀設定時可能順手把舊格式改寫進檔
     }

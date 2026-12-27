@@ -9,6 +9,7 @@ import copy
 import functools
 import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -31,6 +32,7 @@ import website_notes  # noqa: E402
 
 JOBS = [{'id': 'https://ex.test/job/%d' % i, 'target': 'Job %d' % i} for i in range(1, 4)]
 U = JOBS[0]['id']
+START_RUN = board_server.start_run
 CSS = ':root{--a:1}'
 JS = 'JSON.parse(x); renderApp();'
 HDR = '<div id="savebar"></div><b id="stat-first">0</b>'
@@ -365,10 +367,6 @@ class NoPauseWhileSending(unittest.TestCase):
         ctl.assert_called_once()
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class SaveEdges(Tmp):
     """看板的指令(write_fb)還沒走過的幾條:別的裝置改過別的欄、沒指定是哪一張的事件、被擋下的那一道整道不做。"""
 
@@ -555,6 +553,70 @@ class SendQueue(unittest.TestCase):
         self.assertIn('需要 agent 的瀏覽器', box[0]['msg'])
         self.assertAllowed('confirmed')
 
+    def told(self):
+        return [x for x in read_fb(self.path).get('__inbox__', []) if x.get('job') == CARD and not x.get('done')]
+
+    def restarts(self):
+        """看板重開:記憶體裡排著的都沒了;回重開後看得到的回報。"""
+        self.timers = []
+        self.bs.QUEUED.clear()
+        self.bs.tell_unsent()
+        return self.told()
+
+    def test_the_board_does_not_restart_or_update_while_a_send_is_waiting(self):
+        """排著、等瀏覽器、正在開始送的整段都算:中間重開,這次送出就不見了。"""
+        self.board('parked')
+        self.confirm()
+        stopped, seen = threading.Event(), []
+        server = mock.Mock(shutdown=stopped.set)
+        def look(*_a, **_k):
+            seen.append((bool(self.bs._update_busy_reason()), stopped.wait(0.1)))
+            return self.reply.pop(0)
+        self.reply = [(409, {'running': True}), (200, {})]
+        with mock.patch.object(self.bs, 'start_run', look), mock.patch.object(self.bs, 'code_version', return_value='new'), \
+                mock.patch.object(self.bs, 'run_status', return_value={}):
+            watcher = threading.Thread(target=self.bs._watch, args=([server], 'old', True, 0.01), daemon=True)
+            watcher.start()
+            self.time_is_up()
+            seen.append((bool(self.bs._update_busy_reason()), stopped.wait(0.1)))
+            self.time_is_up()
+            self.assertEqual(seen, [(True, False)] * 3)
+            self.assertTrue(stopped.wait(3))                 # 送出那一輪開好了,才換版
+            self.assertEqual(self.bs._update_busy_reason(), '')
+
+    def test_a_confirmation_that_times_out_during_an_update_is_sent_after_it(self):
+        self.board('parked')
+        self.confirm()
+        with mock.patch.object(self.bs, '_UPDATE_IN_PROGRESS', True), mock.patch.object(self.bs, 'start_run', START_RUN):
+            self.time_is_up()
+        self.time_is_up()
+        self.assertEqual((len(self.sent), self.told()), (1, []))
+
+    def test_a_send_lost_to_a_restart_is_reported_once_and_never_sent_by_itself(self):
+        self.board('parked')
+        self.confirm()
+        box = self.restarts()
+        self.assertEqual([(x['from'], '▶ 送出' in x['need']) for x in box], [('代投', True)])
+        self.assertEqual((self.sent, self.timers), ([], []))
+        self.assertAllowed('confirmed')
+        self.assertEqual(self.restarts(), box)                # 每小時更新一次:同一次確認不重複講
+        bd.set_fb(lambda fb: fb['__inbox__'][0].update(done='2026-12-26'), live=self.path)
+        self.assertEqual(self.restarts(), [])                 # 他收掉了也不再講
+
+    def test_a_restart_says_nothing_about_a_send_that_already_started(self):
+        self.board('parked')
+        self.confirm()
+        with mock.patch.object(self.bs, 'run_status', return_value={'running': True, 'stage': 'submit', 'url': CARD}):
+            self.assertEqual(self.restarts(), [])
+
+    def test_a_crash_while_starting_the_send_is_reported(self):
+        self.board('parked')
+        self.confirm()
+        with mock.patch.object(self.bs, 'start_run', side_effect=OSError('磁碟滿了')):
+            self.time_is_up()
+        self.assertEqual([(x['from'], '磁碟滿了' in x['msg'], '▶ 送出' in x['need']) for x in self.told()], [('代投', True, True)])
+        self.assertNotIn(CARD, self.bs.QUEUED)
+
 
 class WebsiteNotesBoard(unittest.TestCase):
     def setUp(self):
@@ -580,6 +642,7 @@ class WebsiteNotesBoard(unittest.TestCase):
             _json=lambda code, obj: responses.append((code, obj)),
             _send=send,
             send_error=lambda code: responses.append((code, '')),
+            do_GET_evidence_folder=lambda: board_server.H.do_GET_evidence_folder(handler),
         )
         board_server.H._do_GET(handler)
         return (*responses[-1], content_types[-1]) if include_type else responses[-1]
@@ -637,9 +700,12 @@ class WebsiteNotesBoard(unittest.TestCase):
         self.assertEqual(['更新後'], [note['text'] for note in self.get('/api/settings/website_notes')[1]['notes']])
 
     def test_evidence_folder_links_open_images_and_json_but_reject_files_outside_the_round(self):
-        root = self.enterContext(tempfile.TemporaryDirectory(prefix='website-note-evidence-'))
-        folder = os.path.join(root, 'round')
-        os.mkdir(folder)
+        # 填表的一輪放在填表流程自己的夾,不在那張卡的夾;筆記記的是那張卡的網址(#784)
+        card_id, round_id = 'https://notes.example/jobs/1', '20261026-120000-123456-fill-fill'
+        folder = os.path.join(evidence.flow_dir('fill', board_server.STATE), round_id)
+        root = os.path.dirname(folder)
+        self.addCleanup(shutil.rmtree, folder)
+        os.makedirs(folder)
         image = b'\x89PNG\r\n\x1a\nscreenshot'
         note = b'{"ok": true}\n'
         outside = os.path.join(root, 'outside.txt')
@@ -650,15 +716,17 @@ class WebsiteNotesBoard(unittest.TestCase):
         with open(outside, 'wb') as f:
             f.write(b'secret')
         os.symlink(outside, os.path.join(folder, 'outside-link.txt'))
-        card_id, round_id = '0123456789ab', '20261026-120000-123456-fill-abcdef'
-        self.enterContext(mock.patch.object(evidence, 'round_dir', return_value=os.path.realpath(folder), create=True))
-        code, page = self.get(f'/api/evidence-folder?c={card_id}&r={round_id}')
-        self.assertEqual(200, code)
-        self.assertIn(f'href="/api/evidence-file?c={card_id}&amp;r={round_id}&amp;f=shot.png">shot.png</a>', page)
-        self.assertIn(f'href="/api/evidence-file?c={card_id}&amp;r={round_id}&amp;f=handoff.json">handoff.json</a>', page)
-
         from urllib.parse import urlencode
         query = urlencode({'c': card_id, 'r': round_id})
+        link = f'href="/api/evidence-file?{query}&f='.replace('&', '&amp;')
+        cleared = '20260101-120000-123456-fill-fill'        # 清掉的那一輪照實說不在了,不是一片空白的找不到
+        code, page = self.get(f'/api/evidence-folder?{query}&r={cleared}')
+        self.assertEqual(200, code)
+        self.assertIn(link + 'shot.png">shot.png</a> 截圖', page)
+        self.assertIn(link + 'handoff.json">handoff.json</a> agent 交的交件單', page)
+        self.assertRegex(page, '2026-10-26 12:00 填表或送出.*2026-01-01 12:00 填表或送出.*已經不在了')
+        self.assertEqual(404, self.get(f'/api/evidence-folder?c={card_id}&r=..')[0])
+
         image_response = self.get(f'/api/evidence-file?{query}&f=shot.png', include_type=True)
         self.assertEqual((200, image, 'image/png'), image_response)
         note_response = self.get(f'/api/evidence-file?{query}&f=handoff.json', include_type=True)

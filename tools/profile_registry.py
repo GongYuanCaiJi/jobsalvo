@@ -24,6 +24,15 @@ def load(filename: str | None = None) -> dict:
         raise ValueError(f'平台履歷登記表讀不出來({os.path.basename(filename)}:{error})') from error
     if not isinstance(registry, dict):
         raise ValueError('平台履歷登記資料不是物件')
+    return _old_names(registry)
+
+
+def _old_names(registry: dict) -> dict:
+    """沒合併的一版把平台名換成主機名(舊名記在 _legacy_keys);常用答案、出廠清單一直用舊名,換回來才對得上(#529)。"""
+    for old, hosts in (registry.pop('_legacy_keys', None) or {}).items():
+        for host in hosts:
+            if host != old and isinstance(registry.get(host), dict):
+                registry[old] = {**registry.pop(host), **(registry.get(old) or {})}
     return registry
 
 

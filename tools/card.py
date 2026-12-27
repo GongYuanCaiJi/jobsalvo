@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """Canonical card names and URL identifiers."""
+import collections
 import functools
 import hashlib
 import re
@@ -17,21 +18,6 @@ def legacy_id(url):
 def name(value, company=None):
     from card_title import name as display_name
     return display_name(value, company)
-
-
-def legacy_score_name_parts(value, title_keywords):
-    """Return the original title and company text used by like-score ranking."""
-    target = value.get('target') if isinstance(value, dict) else value
-    title = re.sub(r'（\[.*', '', target or '').strip()
-    cleaned = re.sub(r'\[|\]\([^)]*\)|\*\*|[（(][^）)]*[）)]', '', title)
-    segments = [part.strip() for part in re.split(r'[·・]', cleaned) if part.strip()]
-    company = ''
-    if len(segments) >= 2:
-        if title_keywords.search(segments[-1]) and not title_keywords.search(segments[0]):
-            company = segments[0][:40]
-        else:
-            company = segments[-1][:40]
-    return title, company
 
 
 def with_name(value, replacement):
@@ -89,6 +75,10 @@ _CO_SUFFIX = re.compile(
     r'corp\.?|corporation|gmbh|plc))+$', re.I)
 
 
+NO_COMPANY = '其他'             # 認不出是哪家公司的那一組
+OLD_PLACEHOLDER = '職缺頁待確認'   # 舊版貼網址沒讀到標題時寫的暫用卡名,不是公司名
+
+
 def company_norm(value):
     """舊卡(升級前、沒有 agent 引的公司欄)才用:去掉公司名結尾的法律字尾;去完什麼都不剩就原樣。"""
     text = str(value or '').strip()
@@ -125,6 +115,8 @@ def company(job, alias=None, extra_titles=None):
     只看卡的網址和職稱:同樣的輸入記住答案(看板每算一次每張卡的下一步,每張要問好幾次,每次都是一串正規表示式)。"""
     if cited_company(job):
         return aliased(cited_company(job), alias)
+    if _only_title(job):
+        return NO_COMPANY
     alias_items = tuple(sorted((str(k), v) for k, v in (alias or {}).items()))
     titles = tuple(extra_titles or ())
     if not all(isinstance(v, str) for _, v in alias_items) or not all(isinstance(x, str) for x in titles):
@@ -134,6 +126,16 @@ def company(job, alias=None, extra_titles=None):
     else:
         url, target = '', job
     return _company_of(url, str(target or ''), alias_items, titles)
+
+
+def _only_title(job):
+    """卡名整段就是職稱、網址或舊的暫用字:沒有哪一段是公司,切了只會把職稱或網址當成一家公司(#630)。
+    職稱欄整段存成「職稱 · 公司」的舊卡不算:公司就在後面那段(#709)。"""
+    if ' · ' in name(job):
+        return False
+    if not isinstance(job, dict):
+        return name(job) == OLD_PLACEHOLDER
+    return name(job) in (OLD_PLACEHOLDER, *(name(job[key]) for key in ('title', 'id') if job.get(key)))
 
 
 @functools.lru_cache(maxsize=8192)
@@ -161,13 +163,14 @@ def _company(job, alias=None, extra_titles=None):
             return value
     parts = [x.strip() for x in re.split(r'·|／|\||｜', t) if x.strip()]
     if len(parts) > 1:
-        for part in reversed(parts):
-            if not title_rx.search(part):
+        # 有法律字尾的那一段就是公司(公司名自己可能帶職稱字:甲顧問股份有限公司),沒有才找不像職稱的那一段
+        for part in sorted(reversed(parts), key=lambda part: not _CO_SUFFIX.search(part)):
+            if _CO_SUFFIX.search(part) or not title_rx.search(part):
                 return norm(part)
-        return '其他'
+        return NO_COMPANY
     if t and not title_rx.search(t):
         return company_norm(re.sub(r'^[\[（(]+', '', t))[:22]
-    return '其他'
+    return NO_COMPANY
 
 
 def platform(job):
@@ -200,19 +203,53 @@ def lookup(q, data):
     return hit[0]
 
 
+def _shown_name(job, co, alias, title_rx):
+    """看板上的卡名一律「職稱 · 公司」(GLOSSARY「卡名」),公司只寫一次。頭尾哪一段是公司,拿後台歸的公司名 co 比;
+    卡名只有職稱就接上卡上記的公司。"""
+    def is_company(part):
+        return legacy_same_company(part, co) or not title_rx.search(part) and any(
+            str(key).lower() in part.lower() and value == co for key, value in (alias or {}).items())
+
+    whole = title = name(job)
+    said = ''
+    while True:
+        tail = re.fullmatch(r'(.+?)\s*[·|｜]\s*([^·|｜]+)', title)
+        head = re.fullmatch(r'([^·|｜]+?)\s*[·|｜]\s*(.+)', title)
+        if tail and is_company(tail[2]):
+            title, part = tail[1], tail[2]
+        elif head and is_company(head[1]):
+            title, part = head[2], head[1]
+        else:
+            break
+        said = said or part
+    if said:
+        return f'{title} · {said}'
+    # 只有一段才補:已經有「·」的,後面那段多半就是公司的另一種寫法(網址代號、底線),再接會寫兩次
+    return name(whole, cited_company(job)) if ' · ' not in whole else whole
+
+
 def label_jobs(jobs, alias=None, extra_titles=None):
     """送給看板的卡:每張帶上卡名(name)、公司名(co)、來源平台(src_plat)、死線那一天(dl),看板直接用,不自己算(#343)。
     有 agent 引的公司的卡,co 就是那串字(套使用者的別名);升級前的舊卡照舊:同一家(legacy_same_company)
-    在舊卡之間只用一個寫法(先看到的那張)。看板拿 co 分組、比同一家就是比字串。不改原本的 list。"""
+    只用一個寫法(有引的公司先用它最多張的那個寫法,沒有才用先看到的那張)。看板拿 co 分組、比同一家就是比字串。不改原本的 list。
+    只差大小寫、法律字尾的另一組寫在 co_like:程式只提示,併不併由使用者按(公司別名)。"""
+    cos = [company(j, alias, extra_titles) if isinstance(j, dict) else '' for j in jobs or []]
+    spelled = {}                                   # 同一家的各種寫法 → 幾張
+    for j, co in zip(jobs or [], cos):
+        if cited_company(j):
+            spelled.setdefault(company_norm(co).casefold(), collections.Counter())[co] += 1
     seen, out = {}, []
-    for j in jobs or []:
+    title_rx = titleish(extra_titles) if extra_titles else _TITLEISH
+    for j, co in zip(jobs or [], cos):
         if not isinstance(j, dict):
             out.append(j)
             continue
-        co = company(j, alias, extra_titles)
-        if not cited_company(j):
-            co = seen.setdefault(company_norm(co).casefold(), co)
-        out.append(dict(j, name=name(j), co=co, src_plat=platform(j), dl=deadline(j)))
+        same = spelled.get(company_norm(co).casefold(), {})
+        if not cited_company(j) and co not in same:
+            co = seen.setdefault(company_norm(co).casefold(), max(same, key=same.get) if same else co)
+        like = [other for other in same if other != co]
+        out.append(dict(j, name=_shown_name(j, co, alias, title_rx), co=co, src_plat=platform(j), dl=deadline(j),
+                        **({'co_like': max(like, key=same.get)} if like else {})))
     return out
 
 
@@ -220,7 +257,7 @@ VERIFIED = '程式核對過'
 
 
 def claims(job):
-    """卡上 agent 寫的每一個值 → 一筆紀錄 {claim, raw, state, marks}(找缺用 find._record 寫在 src.verification)。
+    """卡上 agent 寫的每一個值 → 一筆紀錄 {claim, raw, state, marks}(找缺用 web.listing.claim 寫在 src.verification)。
     讀卡上 agent 寫的值一律走這一支:state 是 VERIFIED 才是事實,其他是 agent 說的、沒核對到。
     沒有紀錄的欄位(升級前的舊卡、手動加的卡)只有 sum 的原字,state 是 None:程式沒判斷過,照舊用。"""
     job = job if isinstance(job, dict) else {}

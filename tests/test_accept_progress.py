@@ -11,12 +11,14 @@ import itertools
 import os
 import re
 import unittest
+from unittest import mock
 
 import acceptance_inputs as I
-from acceptance_home import LANG, Home
+from acceptance_home import LANG, Home, openable
 import fake_browser
 from fake_browser import FakeBrowser, Script, Tab
 import agent_report
+import board_server
 import board_doc
 import config as cf
 import json
@@ -120,7 +122,7 @@ class ProgressCase(unittest.TestCase):
         return self.code, browser
 
     def card(self, url=CARD):
-        return self.home.fb()[url]
+        return openable(self, self.home.fb()[url], self.home.board, url)
 
     def replies(self, url=CARD):
         return self.card(url).get('replies') or {}
@@ -352,6 +354,65 @@ class UnsureTest(ProgressCase):
                        if reply in ('unverified', 'quote_only') else [], case)
 
 
+    def test_the_cannot_tell_report_closes_once_it_is_settled(self):
+        """查應徵進度報過「送出結果不明,核實不了」的卡,之後查到送出、查到應徵紀錄、或查完沒有,那一則一起收掉(#895)。"""
+        rows = {'確認信': [(UNSURE, MAIL, '確認信', SUBJECT, QUOTE, '', True)],
+                '應徵紀錄': [(UNSURE, RECORD, '確認信', RECORD_LINE, RECORD_LINE, day(2), True), (UNSURE, MAIL, '拒絕', SUBJECT, QUOTE, day(1), True)],
+                '沒有': [], '他按了沒送出': None}
+        for found, cited in rows.items():
+            self.start({UNSURE: {'app': 'ship', 'ds': 'unsure', 'resume_id': 'one',
+                                 'apply': {'at': day(2), 'submit_fail': {'at': day(2)}, 'tab_id': ''}}})
+            tabs = (mail_tab(), record_tab())
+            self.go(nav(tabs), cite([(UNSURE, MAIL, '確認信', SUBJECT, QUOTE, '', False)]))
+            asked = [r for r in agent_report.open_items(self.home.fb()) if r.get('job') == UNSURE]
+            expect(self, 'P-13', len(asked), 1, found)
+            if cited is None:       # 回報叫他按的那一顆
+                with mock.patch.object(board_server, 'STATE', self.home.board):
+                    expect(self, 'P-13', board_server.write_fb([{'u': UNSURE, 'ev': 'not_sent'}]), [], found)
+            else:
+                self.go(nav(tabs), cite(cited, checked=(UNSURE,)))
+            expect(self, 'P-13', (self.card(UNSURE).get('ds') == 'unsure',
+                                  [r for r in agent_report.open_items(self.home.fb()) if r.get('job') == UNSURE],
+                                  self.card(UNSURE).get('oc')), (False, [], 'rej' if found == '應徵紀錄' else None), found)
+
+    def test_a_round_that_kept_failing_says_where_to_go(self):
+        """查應徵進度連續 3 輪沒做完進「要你處理」時,帶著去處,跟別的流程的回報一樣點得過去(#895)。"""
+        self.start({CARD: {'app': 'sent', 'ds': 'sent', 'sent_at': day(5)}})
+        for _ in range(3):
+            self.go(Script(end=I.CRASHED))
+        [asked] = agent_report.todo(self.home.fb())
+        expect(self, '#895', agent_report.FROM.get(asked['from']), ['查應徵進度', 'sent'])
+
+
+class RoundKeptTest(ProgressCase):
+    """查應徵進度改過的卡,每一處都記是哪兩個回合改的;之後再查很多次,那兩夾照樣打得開(#784)。"""
+
+    def test_the_rounds_that_changed_a_card_stay_openable(self):
+        import evidence
+        self.enterContext(mock.patch.object(evidence, 'KEEP', 2))
+        tried = {'at': day(2), 'submit_fail': {'at': day(2), 'rounds': ['submitted']}, 'tab_id': ''}
+        self.start({CARD: {'app': 'sent', 'ds': 'sent', 'sent_at': day(5)},       # 有回音
+                    OTHER: {'app': 'sent', 'ds': 'sent', 'sent_at': day(40)},     # 太久沒回音
+                    UNSURE: {'app': 'ship', 'ds': 'unsure', 'apply': tried},      # 查到送出的證據
+                    OLD: {'app': 'ship', 'ds': 'unsure', 'apply': tried}})        # 查過了,沒送出
+        note = Script((), lambda printed: dict(second.sheet(printed), website_notes=[{'url': MAIL_URL, 'note': '往下捲'}]))
+        second = cite([(CARD, MAIL, '拒絕', SUBJECT, QUOTE, '', True), (UNSURE, MAIL, '確認信', SUBJECT, QUOTE, '', True)],
+                      checked=(CARD, OTHER, UNSURE, OLD))
+        self.go(nav((mail_tab(), record_tab())), note)
+        fb = self.home.fb()
+        rounds = fb[CARD]['oc_auto']['rounds']
+        expect(self, 'P-18', [name.split('-', 3)[3] for name in rounds], ['progress-progress', 'progress-continue'])
+        expect(self, 'P-06', fb[CARD]['replies']['items'][0]['rounds'], rounds)
+        expect(self, 'P-12', (fb[OTHER]['oc'], fb[OTHER]['oc_auto']['rounds']), ('ghost', rounds))
+        expect(self, 'P-13', (fb[UNSURE]['apply']['sent']['rounds'], fb[OLD]['replies']['rounds']), (['submitted', *rounds], rounds))
+        expect(self, 'A-38', [n['round_id'] for n in website_notes.for_url(MAIL_URL)], rounds[1:])
+        later = [evidence.Round('progress', 'progress', board=self.home.board).id for _ in range(4)]
+        for name in rounds:
+            files = os.listdir(evidence.round_dir(CARD, name, self.home.board) or self.fail(f'{name} 被清掉了'))
+            expect(self, 'A-32', {'instruction-1.txt', 'handoff.json', 'events.jsonl'} <= set(files), True, name)
+        expect(self, 'A-32', evidence.round_dir(CARD, later[0], self.home.board), None)      # 沒人指著的照樣清
+
+
 class RecordTest(ProgressCase):
     """P-21、P-07、P-13:核對過的一則來自應徵紀錄頁,那張卡記成平台找到的已投遞,投遞日照紀錄上一字不差的那一天;
     退回過的那一筆、不晚於上一次投遞的那一筆不拉回;沒核對到、或是信箱來的不算。"""
@@ -398,6 +459,74 @@ class RecordTest(ProgressCase):
             else:       # 卡上什麼都沒動(沒下文另外判)
                 expect(self, 'P-21', {key: value for key, value in card.items() if key not in ('replies', 'oc', 'oc_at', 'oc_auto')},
                        before, case)
+
+
+    def test_the_latest_of_two_applications_to_one_job_is_the_sent_day(self):
+        """同一個職缺重投過,應徵紀錄有兩筆:不管 agent 先列哪一筆,投遞日都是最近那一次,再查一輪也不跳回舊的(P-21、P-07)。"""
+        again = 'Engineer at Acme - Applied again'
+        rows = [(CARD, RECORD, '確認信', RECORD_LINE, RECORD_LINE, day(3), True),
+                (CARD, RECORD, '確認信', again, again, day(9), True)]
+        tab = Tab('p2', RECORD_URL, I.READ, (RECORD_LINE, again))
+        for order in (rows, rows[::-1]):
+            self.start({CARD: {'app': 'sent', 'ds': 'sent', 'sent_at': day(40), 'resume_id': 'one'}})
+            seen = []
+            for _round in range(2):
+                self.go(nav((mail_tab(), tab)), cite(order))
+                seen.append(self.card()['sent_at'])
+            expect(self, 'P-21', seen, [day(3), day(3)], [row[5] for row in order])
+
+
+class SentWithTest(ProgressCase):
+    """P-23:應徵紀錄上寫著寄出哪一份履歷(#825):agent 引那一段、指出是登記的哪一份平台履歷,兩樣都核對到、
+    又是卡上這一次投遞,才記成寄出的那一份;不然照舊不明。記過的不改,他說不對的不再記。"""
+
+    LINE = 'Sent with: Engineer resume (ZH)'
+    KNOWN = f'{RECORD}:{LANG}/one'
+
+    def setUp(self):
+        super().setUp()
+        patched = mock.patch.object(cf, 'ATTACHMENTS', [{'id': 'portfolio', 'files': {LANG: 'resume/portfolio.pdf'}}])
+        patched.start()                  # 有登記附件,應徵紀錄沒寫附了什麼就不記附了
+        self.addCleanup(patched.stop)
+
+    def round(self, date=None, profile=KNOWN, cited=True, source=RECORD, sent=None):
+        rows = [] if sent is None else [(CARD, RECORD, '確認信', RECORD_LINE, RECORD_LINE, sent, True)]
+        answer = cite(rows)
+
+        def build(printed):
+            quote = printed[-1].cite(self.LINE) if cited else {'material_id': printed[-1].material_id, 'ids': [9999]}
+            return dict(answer.sheet(printed), sent_with=[{'card': CARD, 'source': source, 'profile': profile,
+                                                           'date': date or day(3), 'quote': quote}])
+        return self.go(nav((mail_tab(), Tab('p2', RECORD_URL, I.READ, (RECORD_LINE, self.LINE)))), Script((), build))
+
+    def prepare(self, **card):
+        self.start({CARD: {'app': 'sent', 'ds': 'sent', 'sent_at': day(3), 'sent_by': 'platform', **card}})
+        profile_sync.remember(RECORD, LANG, 'one', 'https://jobs.example/me/resume/1')
+
+    def test_only_a_checked_quote_for_this_application_is_recorded(self):
+        found = (f'{LANG}-one', [], {'v': f'{LANG}-one', 'quote': self.LINE, 'src': RECORD, 'link': RECORD_URL,
+                                     'at': TODAY.isoformat()})
+        for case, card, fields, wanted in (
+                ('checked', {}, {}, found),
+                ('found_again_on_another_day', {'sent_at': day(9), 'resume_id': 'other'}, {'sent': day(3)}, found),
+                ('quote_not_on_page', {}, {'cited': False}, (None, None, None)),
+                ('not_a_registered_profile', {}, {'profile': f'{RECORD}:{LANG}/two'}, (None, None, None)),
+                ('from_the_mailbox', {}, {'source': MAIL}, (None, None, None)),
+                ('an_older_application', {}, {'date': day(30)}, (None, None, None)),
+                ('already_recorded', {'sent_v': 'en-two', 'sent_att': ['x']}, {}, ('en-two', ['x'], None))):
+            self.prepare(**card)
+            self.round(**fields)
+            expect(self, 'P-23', (self.card().get('sent_v'), self.card().get('sent_att'), self.replies().get('resume')),
+                   wanted, case)
+
+    def test_he_says_it_is_wrong_and_the_next_round_leaves_it_alone(self):
+        import delivery_state
+        self.prepare()
+        self.round()
+        board_doc.set_fb(lambda fb: delivery_state.fire(fb, CARD, 'sent_with_wrong'), live=self.home.board)
+        self.round()
+        expect(self, 'P-23', (self.card().get('sent_v'), self.card().get('sent_att'), self.replies()['resume'].get('no')),
+               (None, None, 1))
 
 
 class OrderTest(ProgressCase):
@@ -583,12 +712,27 @@ class EndTest(ProgressCase):
                     1 if how == 'no_session' else 2,
                     {}), how)
 
-    def status(self):
+    def status(self, *one):
         """看板讀的狀態檔(I-04):時間與程序號另外核對。"""
-        status = self.home.status_file('reply')
+        status = openable(self, self.home.status_file('reply'), self.home.board)
         expect(self, 'I-04', (sorted(status), status['pid'], status['t0'] <= status['finished_at'] <= status['at']),
-               (['at', 'done', 'finished_at', 'msg', 'n', 'phase', 'pid', 't0'], os.getpid(), True))
+               (sorted(['at', 'done', 'finished_at', 'msg', 'n', 'phase', 'pid', 't0', *one]), os.getpid(), True))
         return {key: status[key] for key in ('phase', 'n', 'done', 'msg')}
+
+    def test_checking_one_card_keeps_the_last_whole_round(self):
+        """每天那一輪沒跑成,他再按「只查這張」跑成了:狀態檔寫這一張的結果,同時留著那一輪的(#391);下一次整輪就不再帶。"""
+        self.start({url: {'app': 'sent', 'ds': 'sent', 'sent_at': day(5)} for url in (CARD, OTHER)})
+        tabs = (mail_tab(), record_tab())
+        self.go(nav(tabs, end=I.TIMEOUT))
+        whole = self.home.status_file('reply')
+        for _again in range(2):
+            with contextlib.redirect_stdout(io.StringIO()):
+                progress.main(['--board', self.home.board, '--url', CARD], browser=FakeBrowser(nav(tabs), cite()))
+            one = self.home.status_file('reply')
+            expect(self, 'P-18', (one['phase'], one['n'], one['url'], one['round']),
+                   ('done', 1, CARD, {key: whole[key] for key in ('phase', 't0', 'finished_at')}))
+        self.go(nav(tabs), cite(checked=(CARD, OTHER)))
+        expect(self, 'P-18', self.status()['n'], 2)      # status() 也核對欄位:整輪的沒有 url、round
 
     def test_nothing_to_check(self):
         self.start({OTHER: {'app': 'sent', 'ds': 'sent', 'sent_at': day(5)}})
@@ -610,10 +754,11 @@ class EndTest(ProgressCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.code = progress.main(['--board', self.home.board, *argv], browser=browser)
             running = browser.outputs[0]
+            one = ['round', 'url'] if '--url' in argv else []      # 單查一張多記哪一張、最近一次整輪的結果(#391)
             expect(self, 'I-04', ({key: running[key] for key in ('phase', 'n', 'done', 'pid')}, sorted(running)),
-                   ({'phase': 'run', 'n': len(wanted), 'done': 0, 'pid': os.getpid()}, ['at', 'done', 'n', 'phase', 'pid', 't0']),
+                   ({'phase': 'run', 'n': len(wanted), 'done': 0, 'pid': os.getpid()}, sorted(['at', 'done', 'n', 'phase', 'pid', 't0', *one])),
                    argv)
-            expect(self, 'P-18', self.status()['n'], len(wanted), argv)
+            expect(self, 'P-18', self.status(*one)['n'], len(wanted), argv)
             expect(self, 'P-01', json.loads(sections(browser.prompts[1])['材料'].split('\n')[1]), wanted, argv)
 
 
@@ -684,6 +829,10 @@ class PromptTest(ProgressCase):
                     skipped[2]: {'app': 'ship', 'ds': 'unsure', 'rm': 1,                    # 移除的、還沒送的不查
                                  'apply': {'at': day(2), 'submit_fail': {'at': day(2)}}},
                     skipped[3]: {'app': 'ship', 'ds': 'nopage'}})
+        profile_sync.remember(RECORD, LANG, 'one', 'https://jobs.example/me/resume/1', name='中文版')
+        profile_sync.remember('other.example', LANG, 'one', 'https://other.example/me')        # 沒登記應徵紀錄的平台不列
+        profile = {'編號': f'{RECORD}:{LANG}/one', '語言': LANG, '履歷': '履歷', '平台上的名稱': '中文版',
+                   '網址': 'https://jobs.example/me/resume/1'}
         website_notes.remember([{'url': MAIL_URL, 'note': '搜尋要用公司名'}])    # agent 寫的只給使用者看(#831)
         website_notes.user_action('add', MAIL_URL, '用公司名搜')
         _code, browser = self.go(nav((mail_tab(), record_tab())), cite(checked=(CARD, OTHER, UNSURE)))
@@ -699,7 +848,7 @@ class PromptTest(ProgressCase):
                    {'name': RECORD, 'url': RECORD_URL, 'type': 'application_record'}]
         material = {'要查的卡': cards, '來源': sources, '使用者寫的網站筆記': {'mail.example': ['用公司名搜']}}
         expect(self, 'P-01 P-03', {key: first[key] for key in ('目標', '材料', '工具與用法', '界線')}, {
-            '目標': '讓程式讀到每張卡的應徵消息來源。交件時程式會讀工作區每個開著的分頁。',
+            '目標': '讓程式讀到每張卡的應徵消息來源,和應徵紀錄上寫著寄出哪一份履歷的地方。交件時程式會讀工作區每個開著的分頁。',
             '材料': '查詢材料:\n' + json.dumps(material, ensure_ascii=False),
             '工具與用法': EGO.replace('{workspace}', str(fake_browser.WORKSPACE)),
             '界線': '- 不寄信、不回信、不刪信、不改任何設定。\n- 不按任何送出或撤回應徵。\n- 不輸入密碼。\n- 只在這一輪的工作區操作。'})
@@ -707,6 +856,7 @@ class PromptTest(ProgressCase):
         expect(self, 'P-02', {key: second[key] for key in ('目標', '材料', '工具與用法', '界線')}, {
             '目標': '照程式讀到的頁,寫每張卡的應徵消息。',
             '材料': '\n'.join(('卡片編號:', json.dumps([CARD, OTHER, UNSURE, OLD, tried], ensure_ascii=False), '來源名稱:', json.dumps([MAIL, RECORD], ensure_ascii=False),
+                               '登記的平台履歷:', json.dumps([profile], ensure_ascii=False),
                                '程式讀到的頁與編號材料:', f'交件時 material_id={read.material_id}',
                                f'[7:p1] {MAIL_URL} (read)', f'[7:p2] {RECORD_URL} (read)',
                                f'1. {SUBJECT}', f'2. {QUOTE}', f'3. {RECORD_LINE}')),
@@ -716,6 +866,7 @@ class PromptTest(ProgressCase):
         shape = {'checked': [{'card': known}],
                  'replies': [{'card': known, 'source': known, 'kind': '確認信', 'subject': cited, 'quote': cited,
                               'date': '原話', 'todo': '原話', 'reason': cited}],
+                 'sent_with': [{'card': known, 'source': known, 'profile': known, 'quote': cited, 'date': '原話'}],
                  'unreadable': [{'source': known, 'reason': '原話'}], 'website_notes': [{'url': '原話', 'note': '原話'}],
                  'needs_user': '原話', 'needs_user_tab': '原話', 'needs_user_quote': '原話', 'stopped': '原話'}
         how_to_cite = '    引段欄寫 material_id 和 ids;每段編號照這次提供的材料。'
@@ -726,7 +877,11 @@ class PromptTest(ProgressCase):
             '  - kind: 種類;只看得出已收到申請的應徵紀錄算確認信 (必填)', '    可填: 確認信、拒絕、面試或測驗邀請、錄取',
             '  - subject: 主旨的段落編號 (必填)', how_to_cite, '  - quote: 引文的段落編號 (必填)', how_to_cite,
             '  - date: 那一天 YYYY-MM-DD;沒有就留空', '  - todo: 對方要求本人完成而且尚未完成的事;沒有就留空',
-            '  - reason: 拒絕理由的段落編號;沒有就留空', how_to_cite, '- unreadable: 你讀不到的來源與原因',
+            '  - reason: 拒絕理由的段落編號;沒有就留空', how_to_cite,
+            '- sent_with: 應徵紀錄上寫著那一次寄出哪一份履歷的卡;頁上沒寫、分不出是哪一份的不列',
+            '  - card: 卡片編號 (必填)', '  - source: 來源名稱(照材料寫) (必填)',
+            '  - profile: 是登記的哪一份平台履歷(照材料的編號寫) (必填)', '  - quote: 寫著寄出哪一份的段落編號 (必填)', how_to_cite,
+            '  - date: 那一次應徵的日期 YYYY-MM-DD (必填)', '- unreadable: 你讀不到的來源與原因',
             '  - source: 來源名稱(照材料寫) (必填)', '  - reason: 你讀不到的原因 (必填)',
             '- website_notes: 這一輪實際看到、下次有用的網站筆記', '  - url: 來源網址 (必填)', '  - note: 下次有用的一句 (必填)',
             '- needs_user: 需要使用者本人處理的事;沒有就空',

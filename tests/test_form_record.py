@@ -151,7 +151,7 @@ class Validate(unittest.TestCase):
                                                {'q': 'S', 'src': 'new', 'v': 'y'}]}},
               U2: {'form': {'plat': 'x', 'lock': 1, 'f': [{'q': 'Q', 'src': 'bank', 'k': 'a', 'refill': 1}]}}}
         bad = ' '.join(fr.validate(fb, list(fb)))
-        for want in ("帶了 ['v']", 'gone 答案庫裡沒有', "src='new'", '已投遞還標著 refill'):
+        for want in ("帶了 ['v']", 'gone 常用答案裡沒有', "src='new'", '已投遞還標著 refill'):
             self.assertIn(want, bad)
 
     def test_he_may_delete_an_answer_only_sent_forms_used(self):
@@ -249,10 +249,6 @@ class ReadLang(unittest.TestCase):
             self.assertIn('a1', bad[0])
         with patch.object(fr, 'read_lang', return_value='en'):
             self.assertEqual(fr.validate(fb, list(fb)), [])
-
-
-if __name__ == '__main__':
-    unittest.main()
 
 
 class RefusedInput(unittest.TestCase):

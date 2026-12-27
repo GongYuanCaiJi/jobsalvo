@@ -19,9 +19,7 @@ DEFINED = {n for blk in re.findall(r':root(?:\[[^\]]*\])?\s*\{([^}]*)\}', CSS) f
 DOC = set(re.findall(r'`(--[\w-]+)`', read('docs/board-design.md')))
 USED = set(re.findall(r'var\(\s*(--[\w-]+)', CSS + read('board/board.js')))
 
-COMPONENT_SECTION = re.search(
-    r'^## 元件\s*$([\s\S]*?)(?=^## |\Z)', read('docs/board-design.md'), flags=re.M
-).group(1)
+COMPONENT_SECTION, = re.findall(r'^## 元件\s*$([\s\S]*?)(?=^## |\Z)', read('docs/board-design.md'), flags=re.M)
 COMPONENT_SNIPPETS = re.findall(r'`([^`]+)`', COMPONENT_SECTION)
 DOC_CLASSES = {n for s in COMPONENT_SNIPPETS for n in re.findall(r'\.([A-Za-z_][\w-]*)', s)}
 DOC_IDS = {n for s in COMPONENT_SNIPPETS for n in re.findall(r'#([A-Za-z_][\w-]*)', s)}

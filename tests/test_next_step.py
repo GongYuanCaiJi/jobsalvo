@@ -6,6 +6,7 @@
 - 後台收事件和存檔(/api/save、/api/next、頁面):收不收照下一步,擋的原因就是下一步給的那一句。"""
 import copy
 import datetime
+import itertools
 import json
 import os
 import sys
@@ -254,12 +255,12 @@ class HeldPages(unittest.TestCase):
 
     def test_a_new_card_is_filled_by_the_agent_and_the_flow_picks_it(self):
         fb, jobs = flow_board(new='todo')
-        self.assertEqual((does(fb, jobs, 'new'), plan(fb, jobs)['fill']), ('fill', 'new'))
+        self.assertEqual((does(fb, jobs, 'new'), plan(fb, jobs)['fill']), ('fill', ['new']))
 
     def test_when_the_held_pages_reach_the_cap_no_new_card_is_filled(self):
         fb, jobs = flow_board(a='parked', b='parked', new='todo')
         cap = dict(FLOW, fill_max=2)
-        self.assertEqual((does(fb, jobs, 'new', flow=cap), plan(fb, jobs, flow=cap)['fill']), (None, None))
+        self.assertEqual((does(fb, jobs, 'new', flow=cap), plan(fb, jobs, flow=cap)['fill']), (None, []))
 
     def test_the_cap_written_as_a_decimal_or_left_blank_is_read_one_way(self):
         """設定檔手改成小數或空白:看板和自動流程同一個解讀(小數無條件捨去、空的或看不懂照預設 5、負的當不限)。"""
@@ -269,7 +270,7 @@ class HeldPages(unittest.TestCase):
                 fb, jobs = flow_board(**{'h%d' % n: 'parked' for n in range(held)}, new='todo')
                 flow = dict(FLOW, fill_max=cap)
                 self.assertEqual(does(fb, jobs, 'new', flow=flow), want)
-                self.assertEqual(plan(fb, jobs, flow=flow)['fill'], 'new' if want else None)
+                self.assertEqual(plan(fb, jobs, flow=flow)['fill'], ['new'] if want else [])
 
 
 def later(seconds):
@@ -428,6 +429,14 @@ class CardView(unittest.TestCase):
         v = card_view('gone')
         self.assertEqual(shown(v), {
             'line': ['bad'], 'buttons': [('fill', False), ('approve', True)], 'why': False, 'todo': False, 'fill': 'todo'})
+
+    def test_a_card_whose_page_is_gone_still_asks_for_your_answer_with_the_flow_on_or_off(self):
+        """#716:頁不見了是程式的事,待確認的答案是他的事:開不開自動重填,「要你處理」都寫答案那件事。"""
+        for flow, state in itertools.product(({}, FLOW), ('gone', 'nopage')):
+            with self.subTest(flow=flow, state=state):
+                fb, jobs = flow_board(**{URL: state})
+                fb['__ans__'][0].update(inf='2026-01-02', at=None)
+                self.assertEqual(steps(fb, jobs, flow=flow)[URL]['view']['todo'], '1 條答案等你確認')
 
     def test_a_fact_about_the_job_outlives_later_page_events(self):
         # 職缺關了、要本人登入:之後 Chrome 重開(頁面不見)、換檔,卡上講的還是它;自動流程不重填(#446)
@@ -653,7 +662,7 @@ class CustomVersionWaiting(unittest.TestCase):
         self.assertIsNone(got['auto'])
 
 
-FILES = dict(PASSED, issues=[{'jid': URL, 'kind': 'files', 'msg': '可投遞夾尚未由本模組建置驗收'}])
+FILES = dict(PASSED, issues=[{'jid': URL, 'kind': 'files', 'msg': '要寄的檔案還沒做好、還沒驗收'}])
 
 
 class Gate(unittest.TestCase):
@@ -661,7 +670,7 @@ class Gate(unittest.TestCase):
 
     def test_a_file_problem_holds_the_card_and_blocks_confirming(self):
         got = next_step_of({URL: {'app': 'ready'}}, FILES)
-        self.assertEqual((got['gate'], got['holds']), ('驗收未通過：可投遞夾尚未由本模組建置驗收', FILES['issues']))
+        self.assertEqual((got['gate'], got['holds']), ('驗收未通過：要寄的檔案還沒做好、還沒驗收', FILES['issues']))
         self.assertEqual(step(ready_to_confirm(), FILES)['confirm'], got['gate'])
 
 
@@ -696,12 +705,12 @@ class FlowPicksExactlyTheNextStep(unittest.TestCase):
         return fb, jobs
 
     def drain(self, fb, jobs, flow=FLOW):
-        """真的看板上,自動流程一輪一輪跑到沒事可做(每輪只派一張填表或重打,每輪之間建置和驗收跑完一輪);
+        """真的看板上,自動流程一輪一輪跑到沒事可做(每輪派幾張填表或一張重打,每輪之間建置和驗收跑完一輪);
         回派過的 (做什麼, 哪張)。"""
         picked, t = set(), NOW
         for _ in range(60):
             pl = plan(fb, jobs, flow=flow, now=t, built=(t - datetime.timedelta(seconds=5)).timestamp())
-            got = {('advance', i) for i in pl['advance']} | {('fix', pl['fix']), ('fill', pl['fill'])} - {('fix', None), ('fill', None)}
+            got = {('advance', i) for i in pl['advance']} | {('fix', pl['fix'])} - {('fix', None)} | {('fill', i) for i in pl['fill']}
             if pl['prep']:
                 got |= {('prep', k.split(':', 1)[1]) for k in pl['tried'] if k.startswith('prep:')}
             picked |= got
@@ -906,7 +915,7 @@ class WrittenStatusDecidesTheGate(unittest.TestCase):
             status = bd.load(board)['data']['status']
         got = next_step.of(fb, jobs, status, flow=FLOW, now=NOW, real=False)
         self.assertEqual((got['clean']['gate'], (got['clean']['auto'] or {}).get('do')), ('', 'advance'))
-        self.assertEqual(got['unbuilt']['gate'], '驗收未通過：可投遞夾尚未由本模組建置驗收')
+        self.assertEqual(got['unbuilt']['gate'], '驗收未通過：要寄的檔案還沒做好、還沒驗收')
         self.assertIsNone(got['unbuilt']['auto'])
 
 
@@ -982,6 +991,18 @@ class PageGetsTheNextStep(Server):
         got = self.save({'u': URL, 'ev': 'confirm', 'data': {}})
         back = self.save(*got['undo'][0])
         self.assertEqual((back['rejected'], back['cards'][URL]), ([], before))
+
+    def test_confirming_a_round_that_was_refilled_since_is_refused(self):
+        """看板送出畫面上那一輪(apply.at):後來重填過就不收、原因講清楚;同一輪照收;沒帶的舊分頁照舊。"""
+        fb = ready_to_confirm()
+        fb[URL]['apply']['at'] = '2026-01-02T00:00:00'
+        for data, state in (({'seen': '2026-01-01T00:00:00'}, 'parked'), ({'seen': None}, 'parked'),
+                            ({'seen': '2026-01-02T00:00:00'}, 'confirmed'), ({}, 'confirmed')):
+            with self.subTest(data=data):
+                self.use(copy.deepcopy(fb))
+                got = self.save({'u': URL, 'ev': 'confirm', 'data': data})
+                self.assertEqual(ds.state(self.card()), state)
+                self.assertEqual(['重新填過' in r['msg'] for r in got['rejected']], [True] if state == 'parked' else [])
 
     def test_a_card_changed_in_the_background_shows_up_in_the_next_poll(self):
         import board_doc as bd

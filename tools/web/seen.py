@@ -39,6 +39,16 @@ class Seen(_Opaque):
     """拍到的一頁:分頁、網址、讀取狀態與原因、段落、截圖、讀頁那一側回的原始資料。沒有分頁編號的是整個工作區讀不到。"""
     __slots__ = ('_seen_tab', '_seen_url', '_seen_status', '_seen_why', '_seen_parts', '_seen_shot',
                  '_seen_shot_why', '_seen_via', '_seen_title', '_seen_raw')
+    _seen_tab: str
+    _seen_url: str
+    _seen_status: Status
+    _seen_why: str
+    _seen_parts: tuple[str, ...]
+    _seen_shot: str
+    _seen_shot_why: str
+    _seen_via: str
+    _seen_title: str
+    _seen_raw: dict
 
     def __init__(self, tab, url, status, why='', parts=(), shot='', shot_why='', via='', title='', raw=None):
         super().__init__(tab=str(tab), url=str(url), status=status, why=str(why), parts=tuple(parts),
@@ -48,6 +58,8 @@ class Seen(_Opaque):
 class Quote(_Opaque):
     """agent 照抄的頁上字;verified 是程式在它引的段裡一字不差核對到。"""
     __slots__ = ('_seen_text', '_seen_verified')
+    _seen_text: str
+    _seen_verified: bool
 
     def __init__(self, text, verified):
         super().__init__(text=str(text), verified=bool(verified))
@@ -80,7 +92,8 @@ _STATUS = {'readable': Status.READ, 'too_large': Status.TOO_LONG, 'no_text': Sta
 
 def _from_row(row: dict) -> Seen:
     """讀頁那一側回的一列轉成一頁:段落照讀到的原樣,一段都沒有字就是讀不出字(C-01)。"""
-    data = row.get('data') if isinstance(row.get('data'), dict) else row
+    inner = row.get('data')
+    data = inner if isinstance(inner, dict) else row
     parts = data.get('readingParts')
     if not isinstance(parts, list):
         parts = [data.get('reading') or data.get('text') or '']
@@ -128,11 +141,19 @@ def _fetched(result: dict, url: str) -> Seen:
     via, title, final = result.get('via') or '', result.get('title') or '', result.get('url') or url
     why = '; '.join(result.get('errors') or ())
     raw = {'http_status': result['http_status']} if result.get('http_status') else {}
+    if result.get('tried'):
+        raw['tried'] = list(result['tried'])
     if result.get('status') == 'partial':
         return Seen('', final, Status.TOO_LONG, why, lines, via=via, title=title, raw=raw)
     if result.get('status') != 'ok':
         return Seen('', final, Status.UNREADABLE, why, via=via, title=title, raw=raw)
     return Seen('', final, Status.READ, '', lines, via=via, title=title, raw=raw)
+
+
+def route(page: Seen) -> str:
+    """讀到這一頁之前每條路的結果(#830);閱讀代理的狀態碼是代理自己的,不列。"""
+    code = page._seen_raw.get('http_status') if page._seen_via != 'reader' else 0
+    return ' → '.join([*page._seen_raw.get('tried', ()), f'{page._seen_via}: 讀到' + (f',HTTP {code}' if code else '')])
 
 
 def has_tab(pages, tab: str) -> bool:

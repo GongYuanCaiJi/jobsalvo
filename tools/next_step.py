@@ -4,7 +4,8 @@
 next_step —— 一張卡的下一步(GLOSSARY「下一步」、docs/adr/0005):現在等你(附原因)、agent 會自己做、或沒有要做的。
 
 一張卡的判斷只在這裡算一份:看板照它畫(按鈕能不能按、不能按的原因),後台收到事件也照它決定收不收,
-擋的原因就是卡上寫的那一句。只讀不寫、不派東西(測試直接測它)。
+擋的原因就是卡上寫的那一句。不改看板、不派東西(測試直接測它);
+唯一會寫的是履歷各語言跟到哪一版的基準(resume_langs.behind 第一次看到時記下)。
 
 用法:
   import next_step
@@ -165,7 +166,7 @@ def _requirement(fb, job, flow, tried):
         return step('accept', '改好的檔通過檢查,自動收下', items=review)
     import ship
     if ship.chosen_not_built(job, fb):
-        return step('build', '照職缺要求調整後的檔,可投遞夾重建中')
+        return step('build', '照職缺要求調整後的檔,要寄的檔案重做中')
     mark = 'fill:' + i + ':unmet:' + at
     return None if mark in tried else step('fill', '已照職缺要求處理好要寄的檔,{agent} 會自動重填,停在送出前', mark)
 
@@ -277,6 +278,11 @@ def card(fb, url, status=None, auto=None, stop=None, ctx=None, job=None):
     out['view'] = view(fb, url, status, out)
     if ds.state(m) in ('parked', 'confirmed'):
         import profile_sync as ps
+        import resume_langs
+        import ship
+        behind = resume_langs.behind(*ship.resolve(job, fb))
+        if behind:
+            out['view'].setdefault('line', []).append(['idle', '⚠ ' + behind])
         delivery = ((m.get('apply') or {}).get('delivery') or {})
         if delivery.get('method') == 'platform_profile':
             notice = ps.sync_notice_for_url(fb, url, job)
@@ -475,7 +481,7 @@ def view(fb, url, status, nx):
         main = [{'b': 'clear', 'label': '確認沒送出,可以重送', 'main': True, 'adv': False}]
         if ds.allowed(m, 'actually_sent'):
             main.append({'b': 'actsent', 'label': '其實送出了', 'main': False, 'adv': False})
-        # 不算要你處理:查應徵進度會去信箱和平台應徵紀錄查,查到就改;核實不了才回報給你(progress.apply_unsure)
+        # 不算要你處理:查應徵進度會去信箱和平台應徵紀錄查,查到就改;核實不了才回報給你(progress._unsure)
     elif not done and auto_do == 'fill':
         line.append(autoline)
         main, auto = [fill('▶ 現在就填', adv=False)], True
@@ -572,13 +578,21 @@ def view(fb, url, status, nx):
         side = []
         fill_cell = {'kind': 'bad', 'text': '🚧 ' + block[:60]}
     elif s in ('gone', 'nopage') and not auto_do:
-        # 只是頁面沒了或那一輪沒跑完:重填是程式的事,不算要你處理;填表進度算在還沒填
-        todo, fill_cell = '', {'kind': 'todo'}
-    evidence = _evidence(a) if done else []
+        # 只是頁面沒了或那一輪沒跑完:重填是程式的事,不算要你處理(等你確認的答案照列);填表進度算在還沒填
+        todo, fill_cell = f'{n_ask} 條答案等你確認' if n_ask else '', {'kind': 'todo'}
+    evidence, rounds = (_evidence(a), _rounds(m)) if done else ([], [])
     return _icons({'locked': False, 'busy': working, 'stage': stage, 'line': line, 'shots': shots, 'why': why,
-                   'evidence': evidence,
+                   'evidence': evidence, 'rounds': rounds if done and (rounds or not working) else None,
                    'buttons': [b for b in main + side if b], 'todo': todo, 'fill': fill_cell, 'up': up, 'eye': eye, 'rf': rf,
                    'soon': s == 'confirmed' and not prob, 'review': s == 'parked' and bool(a.get('session'))})
+
+
+def _rounds(m):
+    """「開啟這輪證據」打開的那幾輪(證據夾名):填表那一輪、送出那一輪、查應徵進度替他查送出沒有的那一輪。"""
+    a = m.get('apply') or {}
+    return [*([a['round_id']] if a.get('round_id') else []),
+            *((a.get('submit_fail') or {}).get('rounds') or a.get('submit_rounds') or []),
+            *((m.get('replies') or {}).get('rounds') or [])]
 
 
 def _evidence(a):
@@ -612,15 +626,18 @@ def _evidence(a):
             continue
         title, url = str(page.get('page_title') or page.get('title') or ''), str(page.get('page_url') or '')
         label = f'{title}（{url}）' if title and url else url or '那一頁'
+        # 程式拍改前、改後那兩刻的截圖:逐處比過的每一處改動(#768)、沒逐處比的那一頁(#783)都附
+        shots = [[page[side + '_shot'], word] for side, word in (('before', '改前截圖'), ('after', '改後截圖'))
+                 if page.get(side + '_shot')]
         if page.get('compared'):
             for change in page.get('changes') or []:
                 before = '\n'.join(str(x) for x in change.get('before_parts') or []) or '（沒有原文）'
                 after = '\n'.join(str(x) for x in change.get('after_parts') or []) or '（沒有新原文）'
-                out.append({'source': Source.PROGRAM.value, 'text': label, 'full': '改前：' + before + '\n改後：' + after})
-        else:       # 沒逐處比的那一頁也附程式拍到的截圖(listing._page_row,#783)
+                out.append({'source': Source.PROGRAM.value, 'text': label, 'full': '改前：' + before + '\n改後：' + after,
+                            'shots': shots})
+        else:
             out.append({'source': Source.NOT_COMPARED.value, 'text': label + '：' + str(page.get('reason') or '沒比到'),
-                        'shots': [[page[side + '_shot'], word] for side, word in (('before', '改前截圖'), ('after', '改後截圖'))
-                                  if page.get(side + '_shot')]})
+                        'shots': shots})
     return out
 
 

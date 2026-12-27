@@ -30,6 +30,9 @@ BUCKETS=[('like','★ 喜歡(要多找這種)'),
          ('techerr','🔧 技術錯誤(連結壞了,不是不喜歡;要重找同一個缺)'),
          ('app','📋 加進準備區(沒標喜好,但要投這個缺)')]
 
+OUTCOME = {'iv': '面試中', 'offer': 'Offer', 'rej': '沒錄取', 'ghost': '沒下文'}    # 公司的回應;「我不去了」是他的決定,看原話
+
+
 def _cardsum(url):
     """那份缺真實長怎樣(對著真 JD 生成的摘要)。看他的反應「對著什麼樣的缺」才學得到他的邏輯。"""
     f=os.path.join(cf.SUMS,card.card_id_from_url(url)+'.json')
@@ -65,17 +68,13 @@ def _build(live=None, only_ids=None, heading=True):
          '每筆保留使用者標記、原話與職缺上下文。判斷時以原話為證據,不要把它改寫成規則。', '']
 
     def add_entry(card_id, job, title, words, summary):
-        jd = _full_jd(job)
         L.append(f'- **{title or "(無題)"}**')
         L.append(f'    - 卡片代號={card_id}')
         L.append(f'    - 標記={_feedback_mark(job, fb)}')
+        if outcome := OUTCOME.get((fb.get(card_id) or {}).get('oc')):
+            L.append(f'    - 投遞結果={outcome}')
         if words:
             L.extend(prefs.field_lines('使用者原話', [words], '    '))
-        if jd:
-            L.append('    - JD 全文:')
-            L.extend('      ' + line for line in jd.splitlines())
-        elif card_id:
-            L.append('    - 職缺網址=' + card_id)
         bits = [prefs.field_lines(label, card.said_each(summary.get(key)), '      ') for key, label in
                 (('co', '公司在做什麼'), ('bar', '門檻'), ('fit', '工作內容/對位')) if card.said_each(summary.get(key))]
         if bits:
@@ -108,15 +107,6 @@ def _feedback_mark(job, fb):
     if v.get('rm'): return '親手移除'
     return {'like': '喜歡', 'grow': '可努力', 'meh': '還好',
             'dislike': '不喜歡', 'techerr': '技術錯誤'}.get(v.get('s'), '已加入準備區' if v.get('app') else '')
-
-
-def _full_jd(job):
-    for key in ('jd', 'jd_text', 'job_description', 'description', 'description_text',
-                'job_text', 'raw_jd'):
-        value = job.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    return ''
 
 
 def feedback_state_path(note_path=None):

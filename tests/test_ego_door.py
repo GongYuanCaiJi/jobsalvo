@@ -82,25 +82,6 @@ class SharedBrowser(unittest.TestCase):
         with self.assertRaises(cd.NotNow):
             door.new_workspace(blank=True)
 
-    def test_the_card_follows_its_form_into_another_page_of_its_own_workspace_only(self):
-        door = cd.EgoDoor()
-        door.workspace = {'id': 42, 'name': 'jobsalvo-card', 'page': 'p1'}
-        with patch.object(cd, '_ego', return_value=True):
-            self.assertEqual(door.follow_page('42:p2'), '42:p2')      # 申請表開在新分頁:改綁那一頁
-            self.assertEqual(door.workspace['page'], 'p2')
-            with self.assertRaises(cd.NotNow):
-                door.follow_page('7:p1')                              # 別的工作區的頁:不收
-
-    def test_profile_reload_accepts_leave_dialog_and_defers_the_r2_read(self):
-        door = cd.EgoDoor()
-        door.workspace = {'id': 42, 'name': 'jobsalvo-card', 'page': 'p1'}
-        with patch.object(cd, '_ego', return_value={'url': 'https://jobs.test/profile'}) as ego:
-            door.reload_profile_page('42:p1', 'https://jobs.test/profile')
-        script = ego.call_args.args[0]
-        self.assertIn('page.acceptDialog()', script)
-        self.assertIn('page.goto(', script)
-        self.assertNotIn('PROFILE_FN', script)
-
     def test_local_pdf_is_written_from_egos_bytes_and_its_own_workspace_is_released(self):
         source, output = Path(self.tmp, 'resume.html'), Path(self.tmp, 'resume.pdf')
         source.write_text('<p>PDF fixture</p>')
@@ -242,7 +223,7 @@ class SharedBrowser(unittest.TestCase):
                 door.shot('42:p1', str(path))
         self.assertFalse(path.exists())
 
-    def test_read_profile_keeps_fields_and_links_in_the_cards_workspace(self):
+    def test_read_pages_keeps_fields_and_links_in_the_cards_workspace(self):
         url = 'https://profile.test/preview?id=3'
         profile = {'url': url, 'title': '履歷', 'text': '已存的履歷內容 ' * 150,
                    'fields': [{'label': '求職條件', 'section': '工作', 'role': 'textbox', 'value': '全職'}],
@@ -254,7 +235,7 @@ class SharedBrowser(unittest.TestCase):
         ]):
             door = cd.of('claude-code')
             door.open_for_agent(PAGE['url'])
-            read = door.read_profile(url)
+            read = door.read_pages([url])[url]
         self.assertEqual(read['fields'][0]['value'], '全職')
         self.assertEqual(read['links'], ['https://profile.test/file/cv.pdf'])
 
@@ -330,6 +311,31 @@ class SharedBrowser(unittest.TestCase):
             door.resume()
         self.assertEqual(door.workspace, WORKSPACE)
 
+
+
+    def test_the_eye_button_reaches_a_page_already_handed_to_him(self):
+        # #767 第 2 件:停下那一刻程式已經把工作區交給他,再按 👀 說「等一下再按一次」,等多久都一樣
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        ego = tmp / 'fake-ego'
+        ego.write_text('#!/bin/sh\n{ cat "$(dirname "$0")/workspace.js"; cat; } | node --input-type=module -\n')
+        ego.chmod(0o755)
+        (tmp / 'workspace.js').write_text("""
+let ownership = 'agentDelegatedToUser';
+globalThis.listTaskSpaces = async () => [{id: 42, name: 'jobsalvo-test-card', ownership}];
+globalThis.takeOverTaskSpace = async () => { ownership = 'agent'; };
+globalThis.taskSpace = async id => {
+  if (ownership !== 'agent') throw new Error('delegated to user');
+  return {spaceId: id, tabs: async () => [{label: 'p1', targetId: 't'}], cdp: async () => ({bounds: {left: 0}}),
+          handOff: async () => { ownership = 'agentDelegatedToUser'; },
+          page: () => ({cdp: async () => ({}), evaluate: async () => ({site: 'jobs.test', focused: true})})};
+};
+""")
+        door = cd.of('codex')
+        door.workspace = dict(WORKSPACE)
+        with patch.object(cd, 'ego_bin', return_value=str(ego)):
+            self.assertTrue(door.held_by_user())
+            self.assertEqual(hand_off_test_workspace(door), {'ownership': 'user', 'page': 'p1', 'site': 'jobs.test',
+                                                             'focused': True, 'shown': {'left': 0}})
 
 
 # 照 ego 的 API 形狀做的假工作區:p1 是 agent 開的個人頁,另一個是 ego 關掉最後一頁後留下、沒有標籤的空白分頁。
@@ -459,6 +465,16 @@ class BrowserPolicy(unittest.TestCase):
 LOGIN_PAGES = {path: '<!doctype html><title>Sign in</title><p>Sign in to continue</p>' for path in ('/login', '/linkedin', '/google')}
 
 
+class HandOffToHim(unittest.TestCase):
+    def test_eye_button_brings_ego_itself_to_the_front_only_when_pressed(self):
+        door = cd.EgoDoor()
+        door.workspace = {'id': 1, 'page': 'p2'}      # 卡上記著是哪一頁,才有得交
+        with patch.object(door, '_hand_off_page', return_value={'page': 'p2'}), \
+             patch.object(cd.subprocess, 'run') as run:
+            self.assertEqual(door.hand_off(), {'page': 'p2'})
+        run.assert_called_once_with(['open', '-a', 'ego lite'], check=True, timeout=15, capture_output=True)
+
+
 @unittest.skipUnless(os.environ.get('JOBSALVO_EGO_INTEGRATION') == '1', '真 ego 接手需明確啟用')
 class NativeLoginHandoff(unittest.TestCase):
     def test_sso_personal_verification_is_handed_off_instead_of_its_waiting_login_opener(self):
@@ -474,20 +490,11 @@ class NativeLoginHandoff(unittest.TestCase):
                       f'const provider=await task.newPage();await provider.goto({json.dumps(server.url("/google"))});'
                       f'await provider.evaluate(()=>{{document.title="Continue";document.body.innerHTML="<p>{quote}</p>";}});')
             subprocess.run([cd.ego_bin(), 'nodejs', '-e', script], check=True, capture_output=True, timeout=60)
-            action = door.human_action(f'{door.workspace["id"]}:p3', quote, '請在這頁輸入一次性代碼')
-            self.assertEqual(action['page'], 'p3')
-            self.assertEqual(action['quote'], quote)
-            self.assertEqual(action['need'], '請在這頁輸入一次性代碼')
-            door.workspace['handoff_page'] = action['page']
-            self.assertEqual(hand_off_test_workspace(door)['page'], 'p3')
+            door.workspace['handoff_page'] = 'p3'
+            for _press in range(2):     # 停下時程式已經交過一次;他再按 👀 照樣到得了那一頁(#767)
+                self.assertEqual(hand_off_test_workspace(door)['page'], 'p3')
+                self.assertTrue(door.held_by_user())
         self.assertTrue(counts['returned_to_baseline'], counts)
-
-    def test_eye_button_brings_ego_itself_to_the_front_only_when_pressed(self):
-        door = cd.EgoDoor()
-        with patch.object(door, '_hand_off_page', return_value={'page': 'p2'}), \
-             patch.object(cd.subprocess, 'run') as run:
-            self.assertEqual(door.hand_off(), {'page': 'p2'})
-        run.assert_called_once_with(['open', '-a', 'ego lite'], check=True, timeout=15, capture_output=True)
 
     def test_a_login_in_another_managed_page_is_handed_off_without_rebinding_the_application(self):
         from website_testbench import FakeWebsiteServer
@@ -501,20 +508,13 @@ class NativeLoginHandoff(unittest.TestCase):
             script = (f'const task=await taskSpace({door.workspace["id"]});'
                       f'await task.page("p2").evaluate(()=>{{document.body.innerHTML="<p>{quote}</p>";}});')
             subprocess.run([cd.ego_bin(), 'nodejs', '-e', script], check=True, capture_output=True, timeout=60)
-            action = door.human_action(f'{door.workspace["id"]}:p2', quote, '請完成頁面上的要求')
-            self.assertEqual(action['page'], 'p2')
-            self.assertEqual(action['quote'], quote)
-            door.workspace['handoff_page'] = action['page']
+            door.workspace['handoff_page'] = 'p2'
             receipt = hand_off_test_workspace(door)
             self.assertEqual(receipt['page'], 'p2')
             self.assertEqual(door.workspace['page'], 'p1')
             door.resume()
             self.assertEqual(door.read_page(application['tab_id'])['title'], '')
         self.assertTrue(counts['returned_to_baseline'], counts)
-
-
-if __name__ == '__main__':
-    unittest.main()
 
 
 class ReadsCurrentPageWithoutStabilityWindow(unittest.TestCase):
@@ -527,10 +527,10 @@ class ReadsCurrentPageWithoutStabilityWindow(unittest.TestCase):
             seen.append(script)
             if 'const urls =' in script:
                 return {'pages': {'https://jobs.test/p': {'text': ''}}, 'reader': 'p2'}
-            return {'url': 'https://jobs.test/p', 'reading': 'current page'}
+            return []
 
         with patch.object(cd, '_ego', side_effect=read):
-            door.read_profile_page('42:p1')
+            door.read_workspace_pages()
             door.read_pages(['https://jobs.test/p'])
 
         self.assertEqual(len(seen), 2)

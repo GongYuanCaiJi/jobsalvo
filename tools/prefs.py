@@ -1,17 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-prefs —— 判斷一個職缺對不對味時,給 agent 看的「使用者本人的東西」。只挑,不改寫。
-
-為什麼不整包給:偏好檔標過幾百張之後會有上百 KB,agent 讀不完;讀完了注意力也被稀釋(輸入越長,模型越容易
-漏看中間)。為什麼不給摘要:摘要可能寫錯,而且錯了看不出來。
-所以這裡做的是「選」:對每一個候選職缺,從他標過的卡裡挑出最相關的十幾張,連同他的原話原封不動
-拿給 agent,再加上兩樣他自己的東西——硬規則原文、上傳履歷的文字。挑了哪幾張會留下編號,查得到。
-
-挑法(全部機械、看得懂):
-  同一間公司的卡先進(他對這間公司講過什麼最相關);
-  其餘照「字面有多像」排(中文用兩字一組、英文用單字,BM25),
-  喜歡類(喜歡/可努力/加進準備區)跟不喜歡類(不喜歡/還好)各取一半,判斷時看得到兩邊。
+prefs —— 使用者的偏好:他寫的偏好筆記、標過的卡和原話、每家公司用哪一份履歷、跟他喜歡過的有多像(排序用的分數)。只挑,不改寫。
 """
 import os, re, sys, json, math, collections, hashlib
 
@@ -202,15 +192,11 @@ def his_words(note):
     return (note[:m.start()] if m else note).rstrip(' 　,，。;；:：\n')
 
 
-# 板上的標題有「職稱·公司」也有「公司 · 職稱」;哪一段像職稱,另一段就是公司。跟看板分組同一份清單(card.TITLE_WORDS + 設定)。
-TITLE_KW = card.titleish((cf.C.get('board') or {}).get('title_words'))
-
-
 def company_of(j):
     """卡片歸在哪一家:跟看板分組同一條規則(card.company,套設定的公司別名);認不出來回空字串。"""
     board = cf.C.get('board') or {}
     co = card.company(j, board.get('company_alias') or {}, board.get('title_words'))
-    return '' if co == '其他' else co
+    return '' if co == card.NO_COMPANY else co
 
 
 def checked_summary(j):
@@ -240,12 +226,7 @@ def cards(fb, jobs):
         if v.get('app'):
             mark = (mark + '、' if mark else '') + '加進準備區'
         note = his_words(v.get('n'))
-        src = j.get('src') if isinstance(j.get('src'), dict) else {}
-        out.append({'id': j['id'], 'title': card.name(j), 'company': company_of(j), 'cat': j.get('cat') or '',
-                    'mark': mark, 'pos': pos, 'note': note, 'summary': card.claims(j),
-                    'angle': src.get('angle') or '',
-                    'match': ' '.join([card.name(j), j.get('cat') or '', note,
-                                       checked_summary(j)[:1500]])})
+        out.append({'id': j['id'], 'title': card.name(j), 'mark': mark, 'pos': pos, 'note': note})
     return out
 
 
@@ -284,24 +265,6 @@ class Index:
         return res
 
 
-def neighbors(cand_title, cand_text, cand_company, cs, k=12, exclude=()):
-    """回 [(編號, 卡)]。編號是 c<序號>,判斷時拿來引用。"""
-    pool = [(i, c) for i, c in enumerate(cs) if c['id'] not in exclude]
-    if not pool:
-        return []
-    idx = Index([c['match'] for _, c in pool])
-    sc = idx.score(' '.join([cand_title] * 3) + ' ' + (cand_text or '')[:2500])   # 職稱加重
-    ranked = sorted(range(len(pool)), key=lambda i: -sc[i])
-    same = [pool[i] for i in ranked if cand_company and pool[i][1]['company']
-            and cand_company.lower() in pool[i][1]['company'].lower()][:4]
-    chosen = list(same)
-    half = max(1, (k - len(chosen)) // 2)
-    for want in (True, False):
-        got = [p for p in (pool[i] for i in ranked) if p[1]['pos'] == want and p not in chosen][:half]
-        chosen += got
-    return [(f'c{i}', c) for i, c in chosen[:k]]
-
-
 def field_lines(label, values, pad=''):
     """交給 agent 的材料一欄一段:欄名一行,每一項自己一行,項目裡換行的續行再縮排;字裡的標點不會被讀成分隔。"""
     out = [f'{pad}- {label}:']
@@ -311,19 +274,6 @@ def field_lines(label, values, pad=''):
     return out
 
 
-def render(nb):
-    """挑出來的卡,一張一段:編號、表態、職稱·公司、公司內容、門檻與原話,一欄一段(field_lines)。"""
-    lines = []
-    for cid, c in nb:
-        summary = c.get('summary') or {}
-        lines += [f"[{cid}] 表態={c['mark']}", *field_lines('職稱·公司', [c['title']], '  ')]
-        for key, label in (('co', '公司在做什麼'), ('bar', '門檻')):
-            lines += field_lines(label, card.said_each(summary.get(key)) or ['查無'], '  ')
-        if c['note']:
-            lines += field_lines('他說', [c['note']], '  ')
-    return '\n'.join(lines)
-
-
 def like_scores(fb, jobs):
     """每張職缺「像他喜歡過的程度 − 像他不喜歡過的程度」,換成 0-100 的百分位。不用 agent,算一次不到一秒。
     比的是職稱(去掉公司名)加卡片摘要裡核對過的值(checked_summary)。看板「最可能喜歡」那個排法,沒被判斷過的缺照這個排。"""
@@ -331,8 +281,7 @@ def like_scores(fb, jobs):
     cs = cards(fb, jobs)
 
     def text(j):
-        title, company = card.legacy_score_name_parts(j, TITLE_KW)
-        return _role_text(title, company) + ' ' + checked_summary(j)[:800]
+        return _role_text(card.name(j), company_of(j)) + ' ' + checked_summary(j)[:800]
     P = [text(byid[c['id']]) for c in cs if c['pos'] and c['id'] in byid]
     N = [text(byid[c['id']]) for c in cs if not c['pos'] and c['id'] in byid]
     if not P or not N:
@@ -367,14 +316,3 @@ def refresh_like(live=None):
 def load(live=None):
     p = bd.load(live or bd.LIVE)
     return json.loads(p['fb']), p['data']['jobs']
-
-
-if __name__ == '__main__':
-    # 試看看:python3 prefs.py <職缺網址>  印出會拿給 agent 看的那幾張
-    fb, jobs = load()
-    cs = cards(fb, jobs)
-    byid = {j['id']: j for j in jobs}
-    for u in sys.argv[1:]:
-        j = byid.get(u, {'target': u})
-        print(render(neighbors(card.name(j), checked_summary(j),
-                               company_of(j), cs, exclude={u})))

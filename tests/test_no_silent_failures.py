@@ -92,11 +92,20 @@ class FailuresReachTheBoard(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def reports(self):
+    def reports(self, only=None):
         import agent_report
         with open(self.path, encoding='utf-8') as fh:
             fb = json.loads(self.bd._parse(fh.read())['fb'])
-        return [it['msg'] for it in agent_report.open_items(fb)]
+        return [it['msg'] for it in (only or agent_report.open_items)(fb)]
+
+    def test_program_faults_he_can_do_nothing_about_are_shown_but_not_listed_as_his_to_do(self):
+        """存檔照樣成功、程式下次自己再試的錯:看得到,不排進「要你做」(#665)。"""
+        import agent_report
+        with mock.patch('folder_history.note_saved', side_effect=OSError('磁碟滿了')), \
+             mock.patch('ship.record_sent', side_effect=OSError('讀不到履歷檔')), \
+             mock.patch.object(self.bs, '_manual_sent_problem', return_value=None):
+            self.bs.write_fb([{'u': self.url, 'ev': 'sent_manual'}])
+        self.assertEqual((len(self.reports()), self.reports(agent_report.todo)), (2, []))
 
     def test_folder_history_not_scheduled_is_reported(self):
         with mock.patch('folder_history.note_saved', side_effect=OSError('磁碟滿了')):
@@ -128,7 +137,7 @@ class FailuresReachTheBoard(unittest.TestCase):
                     if not self.bs._build_state['running']:
                         break
                 time.sleep(0.05)
-        self.assertTrue(any('可投遞夾' in m and '找不到 python' in m for m in self.reports()), self.reports())
+        self.assertTrue(any('要寄的檔案' in m and '找不到 python' in m for m in self.reports()), self.reports())
 
 
 class BoardServerSaysWhatWentWrong(unittest.TestCase):
@@ -175,13 +184,12 @@ class BoardServerSaysWhatWentWrong(unittest.TestCase):
 class RunLogSaysWhatCouldNotBeReported(unittest.TestCase):
     """看板任務寫不進「📣 回報」時,讓使用者仍能從這一輪的紀錄看到原因。"""
 
-    def test_a_report_that_cannot_reach_the_board_goes_to_the_run_log(self):
-        """從看板貼網址入口派發任務;agent 判斷失敗、回報檔也寫不進去時,原因仍進任務紀錄。"""
+    def test_a_pasted_url_the_agent_could_not_judge_says_so_in_the_run_log(self):
+        """從看板貼網址入口派發任務;agent 判斷失敗時,原因進任務紀錄。"""
         import contextlib
         import sys
         sys.path.insert(0, os.path.join(ROOT, 'tests'))
         import _env  # noqa: F401  測試跑在暫存資料夾
-        import agent_report
         import agent_run
         import add_job
         import board_server as bs
@@ -203,7 +211,6 @@ class RunLogSaysWhatCouldNotBeReported(unittest.TestCase):
         with mock.patch.object(agent_run, 'run', side_effect=failed_agent), \
              mock.patch.object(web.fetch, 'request_page', return_value=page), \
              mock.patch.object(web.fetch, 'screenshot', side_effect=OSError('測試不截圖')), \
-             mock.patch.object(agent_report, 'report', side_effect=OSError('看板檔被鎖住')), \
              mock.patch.dict(os.environ, {'EVIDENCE_TMP': os.path.join(directory, 'evidence'), 'ADD_TMP': directory}), \
              mock.patch.object(sys, 'argv', argv[1:]), \
              open(run_log, 'w', encoding='utf-8') as log, \
@@ -212,8 +219,6 @@ class RunLogSaysWhatCouldNotBeReported(unittest.TestCase):
 
         import settings_api
         run_log_text = settings_api.tail_log('add', directory)
-        self.assertIn('這則回報寫不進看板', run_log_text)
-        self.assertIn('看板檔被鎖住', run_log_text)
         self.assertIn('判斷沒有完成', run_log_text)
 
     def test_prep_report_that_cannot_reach_the_board_goes_to_the_run_log(self):

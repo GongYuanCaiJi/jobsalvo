@@ -41,18 +41,21 @@ class PlanTest(unittest.TestCase):
         fb = {'a': {'app': 'prep'}, 'b': {'app': 'ship'}, 'c': {'s': 'like'}, 'd': {'app': 'ready', 'rm': 1}}
         p = run(data('a', 'b', 'c', 'd'), fb)
         self.assertEqual(p['init']['skip'], ['a', 'b'])
-        self.assertIsNone(p['prep']); self.assertIsNone(p['fill']); self.assertEqual(p['advance'], [])
+        self.assertIsNone(p['prep']); self.assertEqual(p['fill'], []); self.assertEqual(p['advance'], [])
 
     def test_backlog_is_never_touched(self):
         fb = {'__auto__': auto(skip=['a', 'b']), 'a': {'app': 'prep'}, 'b': {'app': 'ship'}}
         p = run(data('a', 'b'), fb)
-        self.assertIsNone(p['prep']); self.assertIsNone(p['fill'])
+        self.assertIsNone(p['prep']); self.assertEqual(p['fill'], [])
 
-    def test_prep_batch_when_only_new_cards_single_when_mixed(self):
+    def test_prep_takes_every_card_handed_to_it_in_one_round(self):
         fb = {'__auto__': auto(), 'a': {'app': 'prep'}, 'b': {'app': 'prep'}}
         self.assertEqual(run(data('a', 'b'), fb)['prep'], 'all')
         fb['__auto__']['skip'] = ['b']
         self.assertEqual(run(data('a', 'b'), fb)['prep'], ['a'])
+        fb['c'] = {'app': 'prep'}         # 混著沒交給自動的 b:交給它的 a、c 一輪派完,不是一輪一張(#724)
+        p = run(data('a', 'b', 'c'), fb)
+        self.assertEqual((p['prep'], p['tried']), (['a', 'c'], ['prep:a', 'prep:c']))
 
     def test_prep_failure_or_tried_is_not_rerun(self):
         fb = {'__auto__': auto(tried=['prep:a']), 'a': {'app': 'prep'}, 'b': {'app': 'prep'}}
@@ -133,45 +136,55 @@ class PlanTest(unittest.TestCase):
         self.assertTrue(run(data(), fb, add_waiting=3, add_last={'phase': 'waiting', 'finished_at': t - 3601})['add'])
         self.assertFalse(run(data(), fb, add_waiting=3, add_last={'phase': 'waiting', 'finished_at': t - 60})['add'])
         self.assertFalse(run(data(), fb, add_waiting=3, running={'add': True})['add'])
+        self.assertTrue(run(data(), fb, add_waiting=3, add_last={'phase': 'died', 't0': t - 3601})['add'])      # 做到一半當掉
+        self.assertFalse(run(data(), fb, add_waiting=3, add_last={'phase': 'stopped', 'finished_at': t - 3601})['add'])   # 他按了停止
         self.assertFalse(run(data(), fb, add_waiting=0)['add'])
 
     def test_sandbox_advances_without_a_build(self):
         fb = {'__auto__': auto(), 'a': {'app': 'ready'}}
         self.assertEqual(run(data('a'), fb, real=False)['advance'], ['a'])
 
-    def test_fill_one_unfilled_card_at_a_time(self):
-        fb = {'__auto__': auto(), 'a': {'app': 'ship'}, 'b': {'app': 'ship'}}
-        p = run(data('a', 'b'), fb)
-        self.assertEqual(p['fill'], 'a'); self.assertEqual(p['tried'], ['fill:a:new'])
-        fb['__auto__']['tried'] = ['fill:a:new']
-        self.assertEqual(run(data('a', 'b'), fb)['fill'], 'b')
+    def test_unfilled_cards_are_filled_together_up_to_the_parallel_setting_and_the_page_cap(self):
+        """一輪派幾張照「同時填幾張」,派出去的加上已經停著的不超過「最多停幾張」;剩下的下一輪再派(#445)。"""
+        fb = {'__auto__': auto(), **{i: {'app': 'ship'} for i in 'abcd'}}
+        p = run(data(*'abcd'), fb, cfg=dict(CFG, fill_parallel=3))
+        self.assertEqual((p['fill'], p['tried']), (['a', 'b', 'c'], ['fill:a:new', 'fill:b:new', 'fill:c:new']))
+        fb['__auto__']['tried'] = p['tried']
+        self.assertEqual(run(data(*'abcd'), fb)['fill'], ['d'])
+        fb['__auto__']['tried'] = []
+        self.assertEqual(run(data(*'abcd'), fb, cfg=dict(CFG, fill_parallel=1))['fill'], ['a'])
+        fb['a'] = {'app': 'ship', 'ds': 'parked', 'apply': {'stage': 'fill', 'at': 't1', 'tab_id': '7'}}
+        self.assertEqual(run(data(*'abcd'), fb, cfg=dict(CFG, fill_max=2))['fill'], ['b'])          # 停著一張,只剩一個位子
+        # 停著、要重填的那張不多佔位子,跟新的一起派
+        fb['a'] = {'app': 'ship', 'ds': 'stale', 'apply': {'stage': 'fill', 'at': 't1', 'tab_id': '7', 'stale': '履歷換了'}}
+        self.assertEqual(run(data(*'abcd'), fb, cfg=dict(CFG, fill_max=2))['fill'], ['a', 'b'])
 
     def test_apply_again_is_filled_again(self):
         # 第一次是自動填的(fill:a:new 用掉了),被拒後他按「🔁 再投一次」:表單和填表紀錄收進 tries、回到可投遞。
         # 卡上寫「排隊中:會自動填這張」,自動流程就要真的再填一次
         fb = {'__auto__': auto(tried=['fill:a:new']), 'a': {'app': 'ship', 'tries': [{'app': 'sent', 'form': {'lock': 1}}]}}
         p = run(data('a'), fb)
-        self.assertEqual(p['fill'], 'a')
+        self.assertEqual(p['fill'], ['a'])
         fb['__auto__']['tried'] += p['tried']
-        self.assertIsNone(run(data('a'), fb)['fill'])                        # 這一次也只填一次
+        self.assertEqual(run(data('a'), fb)['fill'], [])                        # 這一次也只填一次
 
     def test_fill_skips_filled_approved_sent_and_running(self):
         # 填了卡住、停著等你、你已確認、已送出、沒填成(原因在卡上等他)都不自動填
         fb = {'__auto__': auto(), 'a': {'app': 'ship', 'ds': 'stuck', 'apply': {'stage': 'fill', 'at': 't1', 'tab_id': '7'}},
               'b': {'app': 'ship', 'ds': 'confirmed', 'approve': {'at': 'x'}}, 'c': {'app': 'ship', 'ds': 'parked'},
               'd': {'app': 'sent', 'ds': 'sent'}, 'f': {'app': 'ship', 'ds': 'nopage', 'apply': {'stage': 'fill', 'at': 't1'}}}
-        self.assertIsNone(run(data('a', 'b', 'c', 'd', 'f'), fb)['fill'])
+        self.assertEqual(run(data('a', 'b', 'c', 'd', 'f'), fb)['fill'], [])
         fb['e'] = {'app': 'ship'}
-        self.assertIsNone(run(data('a', 'b', 'c', 'd', 'e', 'f'), fb, running={'apply': True})['fill'])
+        self.assertEqual(run(data('a', 'b', 'c', 'd', 'e', 'f'), fb, running={'apply': True})['fill'], [])
 
     def test_nothing_that_needs_the_agents_browser_is_queued_while_another_job_uses_it(self):
         # 共用 agent 瀏覽器的工作一次只跑一個;自動流程跟後台擋人的是同一份(以前自動流程那份少了「全部同步」,
         # 同步跑著時照樣排填表,再被後台擋回來)
         import jobrun
         fb = {'__auto__': auto(), 'e': {'app': 'ship'}}
-        self.assertEqual(run(data('e'), fb)['fill'], 'e')
+        self.assertEqual(run(data('e'), fb)['fill'], ['e'])
         for job in jobrun.BROWSER_JOBS:
-            self.assertIsNone(run(data('e'), fb, running={job: True})['fill'], job)
+            self.assertEqual(run(data('e'), fb, running={job: True})['fill'], [], job)
         self.assertIn('sync', jobrun.BROWSER_JOBS)
 
     def test_fill_stops_when_enough_filled_pages_are_waiting_for_him(self):
@@ -179,29 +192,29 @@ class PlanTest(unittest.TestCase):
         held = {'app': 'ship', 'ds': 'parked', 'apply': {'stage': 'fill', 'at': 't1', 'tab_id': '7'}}
         fb = {'__auto__': auto(), 'a': dict(held), 'b': dict(held), 'c': {'app': 'ship'}}
         cfg = dict(CFG, fill_max=2)
-        self.assertIsNone(run(data('a', 'b', 'c'), fb, cfg=cfg)['fill'])
+        self.assertEqual(run(data('a', 'b', 'c'), fb, cfg=cfg)['fill'], [])
         # 已經停著、履歷換過要重填的那張不算新的,照樣填
         fb['a'] = {'app': 'ship', 'ds': 'stale', 'apply': dict(held['apply'], stale='履歷換了')}
-        self.assertEqual(run(data('a', 'b', 'c'), fb, cfg=cfg)['fill'], 'a')
+        self.assertEqual(run(data('a', 'b', 'c'), fb, cfg=cfg)['fill'], ['a'])
         fb['a'] = {'app': 'sent', 'ds': 'sent', 'form': {'lock': 1}}      # 他送出了一張:空出位子
-        self.assertEqual(run(data('a', 'b', 'c'), fb, cfg=cfg)['fill'], 'c')
+        self.assertEqual(run(data('a', 'b', 'c'), fb, cfg=cfg)['fill'], ['c'])
 
     def test_the_cap_counts_codex_and_claude_pages_together(self):
         """停著的頁上限是 Codex、Claude 合計(兩家的頁都佔他要看的一頁)。"""
         fb = {'__auto__': auto(), 'a': {'app': 'ship', 'ds': 'parked', 'apply': {'stage': 'fill', 'tab_id': '7', 'runtime': 'codex'}},
               'b': {'app': 'ship', 'ds': 'stuck', 'apply': {'stage': 'fill', 'tab_id': '8', 'runtime': 'claude-code'}},
               'c': {'app': 'ship'}}
-        self.assertIsNone(run(data('a', 'b', 'c'), fb, cfg=dict(CFG, fill_max=2))['fill'])
-        self.assertEqual(run(data('a', 'b', 'c'), fb, cfg=dict(CFG, fill_max=3))['fill'], 'c')
+        self.assertEqual(run(data('a', 'b', 'c'), fb, cfg=dict(CFG, fill_max=2))['fill'], [])
+        self.assertEqual(run(data('a', 'b', 'c'), fb, cfg=dict(CFG, fill_max=3))['fill'], ['c'])
 
     def test_a_card_that_was_not_sent_after_all_is_filled_again_once(self):
         """「已試過」分第幾輪(修正 10):沒送成回到還沒填的卡,上一輪收進投遞歷史,自動流程再填一次(只一次)。"""
         fb = {'__auto__': auto(tried=['fill:a:new']),
               'a': {'app': 'ship', 'history': [{'event': 'undo_sent', 'apply': {'stage': 'fill'}}]}}
         p = run(data('a'), fb)
-        self.assertEqual(p['fill'], 'a')
+        self.assertEqual(p['fill'], ['a'])
         fb['__auto__']['tried'] += p['tried']
-        self.assertIsNone(run(data('a'), fb)['fill'])
+        self.assertEqual(run(data('a'), fb)['fill'], [])
 
     def test_after_not_sent_after_all_the_card_is_auto_filled_and_stops_before_submit(self):
         """看板按「沒送成」(#303):agent 送出、表單鎖著的卡回到還沒填(表單留著、解凍),自動流程當成新的一次填它,
@@ -214,7 +227,7 @@ class PlanTest(unittest.TestCase):
         ds.fire(fb, 'a', 'undo_sent', at='2026-01-03T00:00:00')
         self.assertIn('form', fb['a'])
         p = run(data('a'), fb)
-        self.assertEqual(p['fill'], 'a')
+        self.assertEqual(p['fill'], ['a'])
         ds.fire(fb, 'a', 'fill_start', apply={'stage': 'fill', 'at': '2026-01-04T00:00:00', 'issues': []})
         ds.fire(fb, 'a', 'fill_ok', apply={'stage': 'fill', 'at': '2026-01-04T00:00:00', 'issues': [], 'tab_id': '9'})
         self.assertEqual((ds.state(fb['a']), fb['a']['app']), ('parked', 'ship'))
@@ -223,24 +236,24 @@ class PlanTest(unittest.TestCase):
     def test_stale_fill_is_refilled_once(self):
         fb = {'__auto__': auto(), 'a': {'app': 'ship', 'ds': 'stale', 'apply': {'stage': 'fill', 'at': 't1', 'stale': '履歷換了'}}}
         p = run(data('a'), fb)
-        self.assertEqual(p['fill'], 'a')
+        self.assertEqual(p['fill'], ['a'])
         fb['__auto__']['tried'] = p['tried']
-        self.assertIsNone(run(data('a'), fb)['fill'])
+        self.assertEqual(run(data('a'), fb)['fill'], [])
 
     def test_page_gone_is_refilled_once(self):
         # 那一頁的工作區被關掉了:卡住的卡平常等他,但頁面不見不是他要處理的事,自動重填
         fb = {'__auto__': auto(), 'a': {'app': 'ship', 'ds': 'parked', 'apply': {'stage': 'fill', 'at': '2026-01-05T09:00:00', 'tab_id': '7'}}}
         self.assertTrue(ds.try_fire(fb, 'a', 'page_lost', issues=[chrome_door.GONE]))
         p = run(data('a'), fb)
-        self.assertEqual(p['fill'], 'a')
+        self.assertEqual(p['fill'], ['a'])
         fb['__auto__']['tried'] = p['tried']
-        self.assertIsNone(run(data('a'), fb)['fill'])
+        self.assertEqual(run(data('a'), fb)['fill'], [])
 
     def test_changing_files_after_approval_requires_new_fill_and_approval(self):
         fb = {'__auto__': auto(), 'a': {'app': 'ship', 'ds': 'confirmed', 'approve': {'at': 't1'},
               'apply': {'stage': 'fill', 'at': 't1', 'tab_id': '7'}, 'form': {'f': []}}}
         ds.fire(fb, 'a', 'files_changed', why='履歷換了')
-        self.assertEqual(run(data('a'), fb)['fill'], 'a')
+        self.assertEqual(run(data('a'), fb)['fill'], ['a'])
         self.assertNotIn('approve', fb['a'])
 
     def _filled(self, state='parked', **apply):
@@ -252,7 +265,7 @@ class PlanTest(unittest.TestCase):
     def test_refix_waits_until_he_stops_editing_then_runs_once(self):
         fb = self._filled()
         p = run(data('a'), fb)
-        self.assertIsNone(p['fix']); self.assertIsNone(p['fill'])            # 剛改:先等他停手
+        self.assertIsNone(p['fix']); self.assertEqual(p['fill'], [])            # 剛改:先等他停手
         self.assertEqual(p['wait'], 60); self.assertIn('a', p['rf'])
         fb['__auto__']['rf'] = p['rf']
         later = NOW + datetime.timedelta(seconds=30)
@@ -283,7 +296,7 @@ class PlanTest(unittest.TestCase):
         fb['__auto__']['rf'] = {'a': {'sig': next_step.fix_sig(fb, 'a'), 'since': '2026-01-01T00:00:00'}}
         fb['b'] = {'app': 'ship'}
         p = run(data('a', 'b'), fb)
-        self.assertEqual(p['fix'], 'a'); self.assertIsNone(p['fill'])
+        self.assertEqual(p['fix'], 'a'); self.assertEqual(p['fill'], [])
 
     def test_an_uncertain_submit_is_not_touched_automatically(self):
         # 送出沒確認成功(可能其實送出去了):自動流程不替它重打、也不重填,等他先確認到底送出沒有
@@ -292,9 +305,9 @@ class PlanTest(unittest.TestCase):
         fb['__auto__']['rf'] = {'a': {'sig': next_step.fix_sig(fb, 'a'), 'since': '2026-01-01T00:00:00'}}
         self.assertIsNone(run(data('a'), fb)['fix'])
         ds.fire(fb, 'a', 'page_lost', issues=[ds.GONE])                    # Chrome 關過:仍是送出結果不明
-        self.assertIsNone(run(data('a'), fb)['fill'])
+        self.assertEqual(run(data('a'), fb)['fill'], [])
         ds.fire(fb, 'a', 'not_sent', issues=[ds.GONE])                      # 他確認過沒送出、頁也不在:重填
-        self.assertEqual(run(data('a'), fb)['fill'], 'a')
+        self.assertEqual(run(data('a'), fb)['fill'], ['a'])
 
     def test_replies_once_a_day_after_the_time(self):
         fb = {'__auto__': auto(), 'a': {'app': 'sent'}}
@@ -322,6 +335,15 @@ class PlanTest(unittest.TestCase):
         fb['__auto__']['replies_retry'] = {'day': '2026-01-04', 'n': 3}                   # 昨天的次數不算
         self.assertTrue(run(data('a'), fb, last=last('failed', 61))['replies'])
 
+    def test_checking_one_card_does_not_stand_in_for_the_whole_round(self):
+        """他按「只查這張」的結果不算每天那一輪的:那一輪沒跑成照樣再試,跑成了就不因單查失敗整輪重來(#391)。"""
+        def status(phase, mins):
+            return {'phase': phase, 'finished_at': (NOW - datetime.timedelta(minutes=mins)).timestamp()}
+        fb = {'__auto__': auto(replies_day='2026-01-05'), 'a': {'app': 'sent'}, 'b': {'app': 'sent'}}
+        for whole, one, again in (('failed', 'done', True), ('done', 'failed', False), (None, 'failed', False)):
+            last = dict(status(one, 61), url='b', **({'round': status(whole, 62)} if whole else {}))
+            self.assertEqual(run(data('a', 'b'), fb, last=last)['replies'], again, (whole, one))
+
     def test_invalid_saved_replies_time_never_wraps_to_another_hour(self):
         fb = {'__auto__': auto(), 'a': {'app': 'sent'}}
         self.assertFalse(run(data('a'), fb, cfg=dict(CFG, replies_at='99:99'))['replies'])
@@ -329,7 +351,7 @@ class PlanTest(unittest.TestCase):
     def test_switches_off(self):
         fb = {'__auto__': auto(), 'a': {'app': 'prep'}, 'b': {'app': 'ship'}, 'c': {'app': 'sent'}}
         p = run(data('a', 'b', 'c'), fb, cfg={'replies_at': ''})
-        self.assertIsNone(p['prep']); self.assertIsNone(p['fill']); self.assertFalse(p['replies'])
+        self.assertIsNone(p['prep']); self.assertEqual(p['fill'], []); self.assertFalse(p['replies'])
 
 
 from _env import read_board as _read  # noqa: E402
@@ -576,6 +598,38 @@ class PilotStepTest(unittest.TestCase):
         auto = self.fb()['__auto__']
         self.assertIn(mark, auto['tried'])
         self.assertNotIn(mark, auto['pending'])
+
+    def test_several_cards_dispatched_together_are_each_sent_once_across_a_restart(self):
+        """一次派好幾張、伺服器在派工前後停掉(#445):派出去的每一張都不再派第二次,沒派出去的每一張下次都再派。"""
+        class ServerStopped(BaseException):
+            pass
+
+        cfg = dict(CFG, auto_prep=False, auto_advance=False, auto_fill=True, replies_at='', fill_parallel=3)
+        idle = {'built': 0, 'tried': 0, 'running': False}
+        with mock.patch.object(ap, 'flow', return_value=cfg):
+            self.pilot().step()
+            urls = [j['id'] for j in _read(self.board)['data']['jobs'][:2]]
+
+            def make_eligible(fb):
+                fb['__auto__'].update(tried=[], pending={}, skip=[i for i in fb['__auto__']['skip'] if i not in urls])
+                fb.update({u: {'app': 'ship'} for u in urls})
+            for launched in (True, False):
+                with self.subTest(launched=launched):
+                    bd.set_fb(make_eligible, live=self.board)
+                    calls, progress = [], {}
+
+                    def stopped(kind, args, launched=launched, calls=calls, progress=progress):
+                        if launched:
+                            calls.append((kind, args))
+                            progress.update(phase='start', stage='fill', url='', urls=args['urls'], t0=time.time())
+                        raise ServerStopped
+                    with self.assertRaises(ServerStopped):
+                        ap.Pilot(self.board, stopped, lambda k: {}, lambda: idle, lambda: False).step()
+                    ap.Pilot(self.board, lambda kind, args, calls=calls: (calls.append((kind, args)), (200, {}))[1],
+                             lambda k, progress=progress: progress if k == 'apply' else {}, lambda: idle, lambda: False).step()
+                    self.assertEqual(calls, [('apply', {'stage': 'fill', 'urls': urls})])
+                    auto = self.fb()['__auto__']
+                    self.assertEqual((auto['tried'], auto['pending']), (['fill:' + u + ':new' for u in urls], {}))
 
     def test_fill_explicit_non_200_releases_the_mark(self):
         cfg = dict(CFG, auto_prep=False, auto_advance=False, auto_fill=True, replies_at='')

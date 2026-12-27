@@ -48,14 +48,14 @@ def _claim_rows(record: RoundRecord):
     claims = []
     for row in rows:
         # 只有 agent 照格式寫的一列才是一筆改動說法;格式不對的那一列已照原字列出,不另組一句改動
-        said = [getattr(row.get(side), 'said', None) for side in ('before', 'after')]
-        if all(isinstance(text, str) for text in said):
-            claims.append(compare.Claim(*said))
+        before, after = (getattr(row.get(side), 'said', None) for side in ('before', 'after'))
+        if isinstance(before, str) and isinstance(after, str):
+            claims.append(compare.Claim(before, after))
     return tuple(claims)
 
 
 def _listed_marks(record: RoundRecord):
-    marks = []
+    marks: list[Mark] = []
     for value in record.sheet.cells.values():
         cells = [value] if isinstance(value, Cell) else [cell for row in value for cell in row.values()] if isinstance(value, list) else []
         for cell in cells:

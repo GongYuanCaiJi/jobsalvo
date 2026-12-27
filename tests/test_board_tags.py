@@ -20,8 +20,7 @@ var active='all',activeFacet='remote',searchQuery='',TAGS=[{name:'remote'},{name
 var justMarked={};
 var jobs=[{id:'one',tags:['remote']},{id:'two',tags:['remote']},{id:'three',tags:['python']},{id:'other-tab',tags:['python']}];
 function tagsOf(j){return j.tags;}
-function placeOf(){return 'in';} function inRange(){return true;} function inOpen(){return true;}
-function inCrowd(){return true;} function onTab(id){return id!=='other-tab';}
+function placeOf(){return 'in';} function filtersOk(){return true;} function onTab(id){return id!=='other-tab';}
 function _matchQ(){return true;}
 '''
         check = r'''

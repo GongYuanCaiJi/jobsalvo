@@ -15,6 +15,7 @@ import os, sys, json, time, argparse, contextlib
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import config as cf
+import card
 import jobrun
 
 SP = os.environ.get('SUGGEST_TMP') or cf.TMP
@@ -29,7 +30,7 @@ def prompt(out, fb, jobs):
     import settings_api
     cs = prefs.cards(fb, jobs)
     seen = '\n'.join(f"- {c['title']}({c['mark']})" + (f"｜他說「{c['note']}」" if c['note'] else '') for c in cs[:150])
-    titles = '\n'.join('- ' + prefs.title_of(j) for j in jobs[:300])
+    titles = '\n'.join('- ' + card.name(j) for j in jobs[:300])
     now = json.dumps({'categories': cf.C['board']['categories'], 'tags': cf.C['board']['tags']}, ensure_ascii=False)
     return ('幫使用者設計求職看板的分類。\n\n'
             f'類別:單一軸,一張職缺只屬於一類,依「這份工作在做什麼」分,3 到 6 類;最後一類「{OTHER}」程式自己加,你不用寫。'

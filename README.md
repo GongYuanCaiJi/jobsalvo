@@ -42,7 +42,7 @@
 
 程式交給 agent 的所有工作都經 `tools/agent_run.py` 執行:Claude Code 跳過權限詢問(`--dangerously-skip-permissions`),Codex 使用沒有檔案與網路沙箱限制的 `danger-full-access`,Command Code 用 `--yolo` 允許不經確認寫檔和執行 shell 指令;網頁工作另用 `--tools-all` 啟用 headless 預設停用的工具。職缺頁可能藏著影響 agent 的指令;agent 可能因此在你的帳號權限內執行指令、讀寫檔案或連網。
 
-降低風險:用另一個 macOS 使用者帳號跑 jobsalvo,只在那個帳號放這套流程需要的資料和登入狀態,不要用存有私人檔案和其他重要登入狀態的日常帳號。
+降低風險:用另一個 macOS 使用者帳號跑 jobsalvo,只在那個帳號放這套流程需要的資料和登入狀態,不要用存有私人檔案和其他重要登入狀態的日常帳號。為什麼不直接縮小 agent 的權限,見 [docs/adr/0015](docs/adr/0015-agents-keep-full-permissions.md)。
 
 ## 需要什麼
 
@@ -98,7 +98,7 @@ uv run python tools/board_server.py --state /tmp/demo.html --port 8898
 
 ## 更新
 
-設定的「其他」會顯示程式版本;GitHub 上的 main 有新的,就會出現「更新到 …」,按一下會快轉到最新的 main 並 `uv sync`。開機自動啟動時可以打開自動更新(每小時檢查)。
+設定的「其他」會顯示程式版本;GitHub 上的 main 有新的,就會出現「更新到 …」,按一下會快轉到最新的 main 並 `uv sync`。開機自動啟動的看板預設每小時自己檢查,有新版而且沒有工作在跑就自己更新、重啟;不想要就在同一處關掉「自動更新」。
 看板是開機自動啟動的會自己重啟;不是的話照上面「停止、重新啟動」重新啟動看板(只重跑安裝指令不會重啟還在跑的看板)。
 程式資料夾切在別的分支、或有沒提交的變更時,按鈕只說原因、不動,請自己用 git。
 

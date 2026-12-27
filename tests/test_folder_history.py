@@ -236,6 +236,30 @@ class FolderHistory(unittest.TestCase):
             self.assertIn('cache/posted.json', patterns)
             self.assertNotIn('../outside-cache/', patterns)
 
+    def test_many_versions_of_a_big_file_do_not_pile_up(self):
+        with tempfile.TemporaryDirectory(prefix='folder-history-pack-') as home, _without_git_environment(), \
+                mock.patch.object(folder_history, 'PACK_OVER_KB', 1000):
+            text = os.urandom(300_000).hex()
+            for i in range(12):
+                with open(os.path.join(home, 'board-live.html'), 'w', encoding='utf-8') as f:
+                    f.write(text + str(i))
+                self.assertTrue(folder_history.flush_now(home))
+            used = sum(os.path.getsize(os.path.join(d, name)) for d, _dirs, names in os.walk(os.path.join(home, '.git'))
+                       for name in names)
+            self.assertLess(used, 3_000_000)             # 十二份各約 0.3MB,只存差異的話不到四份的大小
+
+    def test_a_lock_left_by_a_crash_does_not_stop_versions_forever(self):
+        with tempfile.TemporaryDirectory(prefix='folder-history-lock-') as home, _without_git_environment():
+            path, lock = os.path.join(home, 'first.md'), os.path.join(home, '.git', 'index.lock')
+            open(path, 'w').close()
+            folder_history.flush_now(home)
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write('second')
+            open(lock, 'w').close()
+            self.assertFalse(folder_history.flush_now(home))      # 剛出現的:可能真的有人在用
+            os.utime(lock, (time.time() - 3600,) * 2)
+            self.assertTrue(folder_history.flush_now(home))
+
     def test_missing_git_is_reported_without_blocking_the_save(self):
         with tempfile.TemporaryDirectory(prefix='folder-history-') as home:
             with mock.patch.object(folder_history, '_git', return_value=None):

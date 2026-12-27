@@ -6,6 +6,7 @@ import re
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
@@ -14,6 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _env  # noqa: E402,F401
 import board_check  # noqa: E402
+import chrome_bin
 import dev_browser  # noqa: E402
 
 
@@ -61,6 +63,21 @@ def _axe_source_process(home, fake, sha256, ready, release, download_barrier, re
         results.put(('ok', source))
     except (OSError, RuntimeError, ValueError) as error:
         results.put(('error', repr(error)))
+
+
+class SandboxHome(unittest.TestCase):
+    def test_a_sandbox_reopened_on_another_port_keeps_the_settings_it_was_given(self):
+        """瀏覽器在那個埠存過東西就換埠重開副本:給它用的設定、偏好筆記都要還在。
+        以前關掉第一個副本時整個刪了,之後的檢查看到空的筆記、自動流程全開,時好時壞(#895)。"""
+        import demo
+        with tempfile.TemporaryDirectory() as data, tempfile.TemporaryDirectory() as home:
+            board = demo.build(os.path.join(data, 'board.html'), 0)
+            board_check.preference_note(home)
+            page = mock.Mock(run=mock.Mock(side_effect=[1, 0]))       # 第一個埠存過東西
+            sandbox = board_check.clean_sandbox(page, board, home)
+            self.addCleanup(sandbox.close)
+            with board_check.urllib.request.urlopen(sandbox.url + '/api/settings') as reply:
+                self.assertIn('使用者自訂原話', json.load(reply)['texts']['preferences_custom'])
 
 
 class BoardCheckSetup(unittest.TestCase):
@@ -362,6 +379,9 @@ class ChromeRun(unittest.TestCase):
             def wait_for_load_state(self, *_args, **_kwargs):
                 return None
 
+            def wait_for_function(self, _expression, arg=None, **_kwargs):
+                return mock.Mock(json_value=lambda: 'reloaded' if self.time_origin != arg else 'same')
+
             def evaluate(self, expression):
                 if expression == 'performance.timeOrigin':
                     return self.time_origin
@@ -374,46 +394,63 @@ class ChromeRun(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, '頁面在檢查途中重新載入了: axe is not defined'):
             chrome.run('axe.run()', prelude='window.axe={};')
 
-    def test_load_wait_failure_does_not_hide_check_error(self):
-        class LoadFailingPage:
-            load_waits = 0
-
-            def wait_for_load_state(self, *_args, **_kwargs):
-                self.load_waits += 1
-                if self.load_waits > 1:
-                    raise RuntimeError('reload wait failed')
-
-            def evaluate(self, expression):
-                if expression == 'performance.timeOrigin':
-                    return 1
-                if expression.startswith(dev_browser.DIALOGS):
-                    return 1
-                raise RuntimeError('axe is not defined')
-
-        chrome = dev_browser.Chrome(LoadFailingPage(), mock.Mock())
-        with self.assertRaisesRegex(RuntimeError, 'axe is not defined'):
-            chrome.run('axe.run()')
-
-    def test_time_origin_failure_does_not_hide_check_error(self):
-        class TimeOriginFailingPage:
-            time_origin_reads = 0
-
+    def test_reload_wait_failure_does_not_hide_check_error(self):
+        class ReloadWaitFailingPage:
             def wait_for_load_state(self, *_args, **_kwargs):
                 return None
 
+            def wait_for_function(self, *_args, **_kwargs):
+                raise RuntimeError('reload wait failed')
+
             def evaluate(self, expression):
                 if expression == 'performance.timeOrigin':
-                    self.time_origin_reads += 1
-                    if self.time_origin_reads > 1:
-                        raise RuntimeError('timeOrigin read failed')
                     return 1
                 if expression.startswith(dev_browser.DIALOGS):
                     return 1
                 raise RuntimeError('axe is not defined')
 
-        chrome = dev_browser.Chrome(TimeOriginFailingPage(), mock.Mock())
+        chrome = dev_browser.Chrome(ReloadWaitFailingPage(), mock.Mock())
         with self.assertRaisesRegex(RuntimeError, 'axe is not defined'):
             chrome.run('axe.run()')
+
+
+_RELOAD_TWICE = (b'<!doctype html><p>board</p><script>addEventListener("load",function(){'
+                 b'if(sessionStorage.again==="1"){sessionStorage.again="";location.reload();}});</script>')
+
+
+@unittest.skipUnless(dev_browser.chrome_door.ego_bin() is None and chrome_bin.find(),
+                     'Chrome 那條路只在沒有 ego、有 Chrome 的機器上跑(CI)')
+class ChromeRunRealReload(unittest.TestCase):
+    def test_check_that_reloads_reports_the_reload_even_when_the_new_page_navigates_again(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/html')
+                self.end_headers()
+                self.wfile.write(_RELOAD_TWICE)
+
+            def log_message(self, *_args):
+                pass
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with dev_browser.page() as page:
+            page.goto(f'http://127.0.0.1:{server.server_address[1]}/')
+            for _ in range(10):
+                with self.assertRaisesRegex(RuntimeError, dev_browser.PAGE_RELOAD_ERROR):
+                    page.run('(async function(){sessionStorage.again="1"; location.reload(); await new Promise(function(){});})()')
+                self.assertEqual(page.run('document.querySelector("p").textContent'), 'board')
+
+    def test_check_error_without_reload_is_raised_as_is(self):
+        with dev_browser.page() as page:
+            page.goto('data:text/html,<p>board</p>')
+            started = time.monotonic()
+            with self.assertRaisesRegex(Exception, 'axe is not defined') as raised:
+                page.run('axe.run()')
+            self.assertNotIn(dev_browser.PAGE_RELOAD_ERROR, str(raised.exception))
+            self.assertLess(time.monotonic() - started, 60, '沒重新載入卻等到判斷重新載入的逾時(60 秒)才丟錯')
 
 
 class FirstScreenTargets(unittest.TestCase):

@@ -20,8 +20,9 @@ board_server —— 本機看板 server。狀態就是同一份 board HTML 檔(�
 (自己的 tailnet 裝置才連得到,手機走這條)。抓不到 Tailscale IP 就只剩 localhost;沒有 IPv6 時略過 ::1。
 絕不綁 0.0.0.0:那會連同 Wi-Fi/LAN 的陌生人都能讀到你的履歷和求職資料。
 """
-import sys,os,re,json,argparse,threading,subprocess,shutil,time,signal,html,contextlib,copy,datetime
+import sys,os,re,json,argparse,threading,subprocess,shutil,time,signal,html,contextlib,copy,datetime,traceback
 import errno
+import ipaddress
 import socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as _HTTPServer
 import socketserver
@@ -47,7 +48,7 @@ import jobrun
 REPO=cf.HOME
 
 LOCK=threading.Lock()
-_SAVE_ORDER={}  # 同一分頁的每欄存檔序號；離頁 keepalive 可能比舊自動存先到。
+_SAVE_ORDER: dict={}  # 同一分頁的每欄存檔序號；離頁 keepalive 可能比舊自動存先到。
 STATE=None  # board html 檔路徑
 RUNNING_VERSION=''
 _UPDATE_CONDITION=threading.Condition()
@@ -85,12 +86,13 @@ def code_version(root=None):
 def _watch(servers, version, launchd, interval=10):
     """看板什麼時候讓位(停掉伺服器,main 的收尾照常跑):launchd 起的,程式更新了(launchd 用新程式重起);
     不是 launchd 起的(安裝指令在背景起的,沒有終端機可以按 Ctrl-C),這個資料夾裝好開機自動啟動了
-    (不管是設定頁按的還是終端機裝的):讓出埠給 launchd 起的那個(它每 30 秒重試一次)。"""
+    (不管是設定頁按的還是終端機裝的):讓出埠給 launchd 起的那個(它每 30 秒重試一次)。
+    確認了、還排著等送出的只在記憶體(QUEUED):有的話先等它送出去。"""
     import install_service
     while True:
         time.sleep(interval)
         with _UPDATE_CONDITION:   # 更新途中不判斷:快轉後才失敗退回的話,中途看到的新版不算
-            if _UPDATE_IN_PROGRESS:
+            if _UPDATE_IN_PROGRESS or QUEUED:
                 continue
             restart=(launchd and (_RESTART_AFTER_UPDATE or code_version()!=version)) or (
                 not launchd and os.path.exists(install_service.plist_path()))
@@ -108,7 +110,7 @@ def _drop_own_pidfile():
         if mine: os.remove(pidfile)
 
 import gzip as _gz, hashlib as _hl
-_GZ={}
+_GZ: dict={}
 def _gzip(b):
     k=_hl.md5(b).digest()
     z=_GZ.get(k)
@@ -140,7 +142,7 @@ def snapshot():
 
 def page_cfg():
     """頁面要知道、但屬於設定不屬於資料的東西。每次送出時從設定現讀,不存進看板檔。"""
-    import agent_report, autopilot, card
+    import agent_report, autopilot, card, resume_langs
     C = cf.C
     # 每張卡寄哪幾份、有沒有預覽、客製版還用不用,後台算好放在 ship_files(ship_files_of),頁面不自己判斷;
     # 這裡只給名字(統計表、設定頁摘要用)
@@ -154,6 +156,7 @@ def page_cfg():
             'pr_previews': is_real(),   # 正式看板在背景問一次能不能預覽(能推送開發 repo 才有),不拖慢開頁
             'preview_of': preview_of,
             'resumes': resume_rows,
+            'lang_behind': resume_langs.all_behind(),
             'categories': C['board']['categories'], 'tags': C['board']['tags'],
             'company_alias': {str(k).lower(): v for k, v in (C['board'].get('company_alias') or {}).items()},
             'title_words': card.title_words(C['board'].get('title_words')),
@@ -241,8 +244,8 @@ def page_jobs(jobs):
 
 
 def serve_doc(snap, build_n=0):
-    """送出去的那份(snap:snap_of / snapshot 拆好的看板):注入設定(cfg),並把 masters(大張的預覽圖)與履歷預覽抽掉,
-    改成真的展開那一區/點開那份履歷時才另外抓。檔案本身不動,只有這條 HTTP 回應不同。
+    """送出去的那份(snap:snap_of / snapshot 拆好的看板):注入設定(cfg),並把履歷預覽抽掉,
+    點開那份履歷時才另外抓。檔案本身不動,只有這條 HTTP 回應不同。
     直接開檔(file://)的人拿到的是完整的檔,照舊看得到。
     build_n:讀檔之前記下的建包次數,跟這份內容一起組成頁面手上的版本(sig)。"""
     try:
@@ -253,8 +256,7 @@ def serve_doc(snap, build_n=0):
         import zhconv
         if zhconv.simplified(data['cfg'].get('read_lang')):
             data['cfg']['zh_tables']=zhconv.page_tables()   # 簡體:字典跟著頁面走,頁面自己把畫面上的字轉掉
-        if data.get('masters'):
-            data['masters_n']=len(data['masters']); data['masters']=[]
+        data.pop('masters',None)   # 沒有退回點、還沒轉掉的舊預覽圖不送
         data['ship_files']=ship_files_of(data.get('jobs'),snap['fb'])
         data['next']=next_steps(snap)   # 每張卡的下一步:看板照它畫按鈕能不能按、為什麼不能
         data['jobs']=page_jobs(data.get('jobs'))
@@ -314,7 +316,7 @@ def _record_sent_version(fb, url, jobs):
         ship.record_sent(fb,url,job)
     except Exception as e:  # noqa: BLE001 — 記不下來照實寫進看板的回報(卡照樣算已送出),不擋他按的那一下
         bd.apply_report(fb,'看板',f'記不下寄出的是哪一份:{str(e)[:120]}',
-                        need='這張照樣算已送出;要留紀錄就到可投遞夾看寄出的那一份',job=url)
+                        need='這張照樣算已送出;要留紀錄就到要寄的檔案那個資料夾看寄出的那一份',job=url,info=True)
 
 def _manual_sent_problem(job, fb):
     """他按「我已在外部送出」(任何階段都能按):要記寄出的是哪一份履歷、哪個語言,他一定知道,所以還沒挑就擋下來請他挑。"""
@@ -348,7 +350,9 @@ def write_fb(cmds, out=None, client_id=None, save_seq=None):
             approved=(got['cards'].get(c['u']) or {}).get('approve') or {}
             queue_send(c['u'],approved.get('at'),approved.get('id'))
     note_saved()
-    if snapshot()['fb'].get('__browser_cleanup__'):   # 有排著要收的工作區才去收(收的那一支自己會整份重讀看板)
+    # 有卡片排著要收的工作區才去收(收的那一支自己會整份重讀看板);任務自己開的(帶 pid)等那一輪跑完收(start_run)。
+    # 副本不收:副本上排的是真的那一塊工作區
+    if is_real() and any(not x.get('pid') for x in snapshot()['fb'].get('__browser_cleanup__') or []):
         import chrome_door
         chrome_door.close_if_idle(STATE)
     if out is not None:
@@ -425,6 +429,8 @@ def _event(cur, u, ev, data, jobs, status):
     if ev=='confirm':
         # 確認時記下的答案由後台當下算(#340 user story 9),時間也是後台的:頁面送來的快照、手機的時鐘都不算數
         import form_record
+        if 'seen' in data and data['seen']!=((cur.get(u) or {}).get('apply') or {}).get('at'):   # 還開著的舊版分頁沒帶,照舊收
+            raise ValueError('這張在你打開之後重新填過,先看過現在的頁面再確認送出')
         data={'approve':form_record.approval(cur,u,_now())}
     if ev=='not_sent':
         data=dict(data,issues=[ds.GONE])   # 頁已經不在的話卡上寫這一句(看板不抄)
@@ -435,7 +441,8 @@ def _event(cur, u, ev, data, jobs, status):
     # 這張之前還開著、跟送出有關的回報已經有答案了,一起收掉(#316)
     import agent_report
     if ev=='not_sent':
-        agent_report.apply_resolve(cur,u,'你確認沒送出',src=agent_report.FROM_APPLY)
+        import progress
+        progress.unsure_settled(cur,u,'你確認沒送出')
     elif ev in ('actually_sent','sent_manual'):
         agent_report.apply_resolve(cur,u,'你確認其實送出了' if ev=='actually_sent' else '你標了已在外部送出')
 
@@ -464,7 +471,7 @@ def _now():
 # 確認送出之後 8 秒才叫 agent 送(Gmail 的「復原傳送」):排在後台,分頁關掉照樣送;
 # 時間到時這張已經不是同一次確認(按了復原、取消確認、退回、換檔、移除)就不送
 SEND_AFTER=8
-QUEUED={}   # 卡 → (幾點送(time.time()),確認編號)
+QUEUED: dict={}   # 卡 → (幾點送(time.time()),確認編號)
 SERVING=[False]   # 只有真的在服務的伺服器(main)排送出;單元測試直接呼叫 write_fb 不留計時器
 
 
@@ -472,28 +479,60 @@ def queue_send(u, at, approval_id, after=SEND_AFTER):
     if not SERVING[0]:
         return
     QUEUED[u]=(time.time()+after,approval_id)
-    t=threading.Timer(after,_send_confirmed,(u,at,approval_id))
+    t=threading.Timer(after,_timer_up,(u,at,approval_id))
     t.daemon=True
     t.start()
+
+
+def _timer_up(u, at, approval_id):
+    """計時器到點。開始送出之後才從 QUEUED 拿掉:先拿掉的話,看板會趁這個空檔重開,這次送出就不見了。"""
+    queued=QUEUED.get(u)
+    try:
+        _send_confirmed(u,at,approval_id)
+    except Exception as e:  # noqa: BLE001 — 背景計時器的最外層:沒送成一定要讓他知道
+        traceback.print_exc()
+        import agent_report
+        agent_report.tell(agent_report.FROM_APPLY,f'確認送出了,開始送出時程式出錯:{type(e).__name__}: {str(e)[:120]}',
+                          need='卡上還是「你已確認」的話,按「▶ 送出」再送一次',job=u,live=STATE)
+    finally:
+        if queued is not None and queued[1]==approval_id and QUEUED.get(u) is queued:   # 重排的、新的一次確認不動
+            QUEUED.pop(u,None)
+
+
+def tell_unsent():
+    """看板起來時:上次關掉前確認了、還沒開始送就中斷的(強制關掉、當機、重開機),每一次確認寫一則回報叫他自己按「▶ 送出」。
+    程式不補送:中斷了多久、他還想不想送都不知道。確認之後已經講過送不出去的(收掉的也算)不再講。"""
+    import agent_report, delivery_state as ds
+    try:
+        fb,run=snapshot()['fb'],run_status('apply')
+        sending=run.get('running') and run.get('stage')=='submit'   # 送出那一輪是另一個行程,看板重開它照跑
+        src=(agent_report.FROM_APPLY,agent_report.FROM[agent_report.FROM_APPLY][0])   # 有的回報存的是畫面上的叫法
+        for u,m in fb.items():
+            if not isinstance(m,dict) or ds.state(m)!='confirmed' or sending and u in (jobrun.named(run) or [u]):
+                continue
+            since=str((m.get('approve') or {}).get('at') or '')
+            if any(x.get('job')==u and x.get('from') in src and str(x.get('at') or '')>=since for x in fb.get(bd.KEY) or []):
+                continue
+            agent_report.report(agent_report.FROM_APPLY,'你確認送出了,還沒開始送看板就重開,這張沒有送出去',
+                                need='還要送的話,在卡上按「▶ 送出」',job=u,live=STATE)
+    except Exception as e:  # noqa: BLE001 — 看板檔讀不了也要起得來(頁面會講原因)
+        print(f'⚠ 沒辦法查有沒有確認了沒送出的卡:{type(e).__name__}: {str(e)[:120]}')
 
 
 def _send_confirmed(u, at, approval_id):
     """時間到:還是同一次確認才送。另一輪代投、查應徵進度正在用 agent 的瀏覽器,就等它跑完再送(全自動,不叫他再按);
     其他原因送不出去(沒有 ego、確認後答案又改了…),照實寫進看板的回報,卡停在你已確認、給「▶ 送出」。"""
     import delivery_state as ds
-    queued=QUEUED.get(u)
-    if isinstance(queued,tuple) and queued[1]==approval_id:
-        QUEUED.pop(u,None)
     m=snapshot()['fb'].get(u) or {}
     if (ds.state(m)!='confirmed' or (m.get('approve') or {}).get('at')!=at
             or (m.get('approve') or {}).get('id')!=approval_id):
         return
     code,st=start_run('apply',{'stage':'submit','url':u},approval_id=approval_id)
-    if code==409 and (st.get('running') or st.get('other')):
+    if code==409 and (st.get('running') or st.get('other') or st.get('updating')):
         queue_send(u,at,approval_id,SEND_RETRY)
     elif code!=200:
         import agent_report
-        agent_report.report('幫你填表',f'確認送出了,8 秒後卻沒送出去:{str(st.get("msg") or code)[:160]}',
+        agent_report.report(agent_report.FROM_APPLY,f'確認送出了,8 秒後卻沒送出去:{str(st.get("msg") or code)[:160]}',
                             need='處理好之後在卡上按「▶ 送出」',job=u,live=STATE)
 
 
@@ -521,7 +560,7 @@ def _doc_sig(job, fb):
         return 'err:'+type(e).__name__
 
 
-_EXPORTED={}
+_EXPORTED: dict={}
 def note_saved():
     """Refresh the one-way bank export and queue a local data-folder commit."""
     try:
@@ -536,7 +575,7 @@ def note_saved():
         import agent_report
         msg=f'資料夾版本紀錄沒排上,這次的修改沒有存成一版:{str(exc)[:120]}'
         print('⚠ '+msg)
-        agent_report.report('看板',msg,need='看板上的資料已經存好,只是沒存成一版;下次存檔會再試',live=STATE)
+        agent_report.report('看板',msg,need='看板上的資料已經存好,只是沒存成一版;下次存檔會再試',live=STATE,info=True)
 
 
 _SHEETS={'running':False,'again':False}
@@ -566,7 +605,7 @@ def prerender_sheets():
                     _SHEETS['running']=False; return
     threading.Thread(target=run,daemon=True).start()
 
-_PACKS={}   # 編號 → 合好的 PDF:POST /api/iv/pack 排的,GET /api/iv/pack/<編號> 只送這些
+_PACKS: dict={}   # 編號 → 合好的 PDF:POST /api/iv/pack 排的,GET /api/iv/pack/<編號> 只送這些
 _PACKS_LOCK=threading.Lock()
 PACKS_KEPT=8   # ponytail: 只留最近排的 8 份(每份幾 MB),同時開著更多份預覽,最舊那份的連結才會 404
 
@@ -621,8 +660,8 @@ def trigger_build():
         except Exception as e:  # noqa: BLE001 — 背景執行緒最外層:建置沒跑起來照實寫進看板的回報,不然頁面只看到建置停了
             import agent_report
             try:
-                agent_report.report('看板',f'可投遞夾背景建置沒跑起來:{type(e).__name__}: {str(e)[:120]}',
-                                    need='標了可投遞的卡這次沒有生出可投遞夾;再存一次或重開看板會再建',live=STATE)
+                agent_report.report('看板',f'背景準備要寄的檔案沒跑起來:{type(e).__name__}: {str(e)[:120]}',
+                                    need='標了可投遞的卡這次沒有生出要寄的檔案;再存一次或重開看板會再做',live=STATE,info=True)
             finally:
                 with _BUILD_LOCK: _build_state['running']=False
     threading.Thread(target=_run,daemon=True).start()
@@ -648,7 +687,7 @@ def trigger_source_sync():
 # 他改了來源檔(大小或修改時間變了)馬上再試;沒改的話隔 SOURCE_RETRY 秒再試一次(可能是環境修好了)。
 # 失敗的原因 reconcile 已經寫進 📣 回報(同一句只記一則),這裡不再另外報。
 SOURCE_RETRY=600
-_source_fail={}
+_source_fail: dict={}
 
 def _source_key():
     import source_sync
@@ -709,9 +748,9 @@ RUNS={
  'sync':    {'script':'sync.py',         'env':'SYNC_TMP',     'status':'sync_status.json',      'dir':'.sync'},
 }
 MODES=('deep','wide','dir')
-_PROC={}
+_PROC: dict={}
 _RUN_LOCK=threading.Lock()
-_PV_CACHE={}           # 「會送出去的 prompt」:同一份材料組過就記著(見 do_GET_prompt)
+_PV_CACHE: dict={}           # 「會送出去的 prompt」:同一份材料組過就記著(見 do_GET_prompt)
 _PV_LOCK=threading.Lock()
 
 def pv_sig():
@@ -753,37 +792,43 @@ def migrate_marks(state):
     """伺服器起來時收尾,寫回檔案(記進流水帳):伺服器的填表、送出、自動流程讀的都是檔案。
     卡停在正在填、正在送出,那一輪卻已經不在跑(伺服器重開前被停掉、當掉):照狀態表收尾(delivery_core.settle)。
     產生它的規則改了、造成它的 bug 修掉了的 agent 回報和還沒確認的答案:清掉(stale.sweep,GLOSSARY「過時」)。
-    證據夾之前填的卡,可投遞夾裡的填表截圖搬進證據夾(evidence.old_shots)。"""
+    證據夾之前填的卡,「要寄的檔案」裡的填表截圖搬進證據夾(evidence.old_shots)。
+    舊版塞在看板檔裡的原始履歷預覽大圖(masters)拿掉:頁面不再用它,每次存檔卻要整份寫回(預覽改在設定頁「你的履歷」)。"""
     import copy, delivery_core, evidence, stale
     try:
-        fb0=json.loads(bd.load(state)['fb'])
+        doc0=bd.load(state)
     except bd.Tampered:   # 被繞過改過的不照它轉換;伺服器照樣起來,頁面講原因(423),放行後下次重開再轉
         return
+    fb0=json.loads(doc0['fb'])
+    previews='masters' in doc0['data']
     probe=copy.deepcopy(fb0)
-    stuck=delivery_core.settle(probe,_apply_busy())
+    stuck=delivery_core.settle(probe,delivery_core.on_card(run_status('apply')))
     before=stale.boundaries()
     outdated=stale.sweep(probe,before)
     shots=evidence.old_shots(fb0)
-    if not stuck and not outdated and not shots:
+    if not stuck and not outdated and not shots and not previews:
         return
-    def mut(fb):
-        delivery_core.settle(fb,_apply_busy())
+    def mut(parts):
+        fb=parts['fb']
+        st=run_status('apply')
+        delivery_core.settle(fb,delivery_core.on_card(st),delivery_core.cut_by(st),state)
         stale.sweep(fb,before)
         evidence.adopt_old_shots(fb,kept)
+        parts['data'].pop('masters',None)
     # 回不了頭:一律走 folder_history.convert,先留退回點(存一版或備份看板檔),沒有退回點就不轉
     import folder_history
     why='、'.join(w for w,need in (('沒跑完的填表收尾',stuck),('過時的回報與答案',outdated),
-                                   ('舊的填表截圖',shots)) if need)+'轉換'
+                                   ('舊的填表截圖',shots),('舊的履歷預覽圖',previews)) if need)+'轉換'
     kept=evidence.keep_old_shots(shots,state)   # 先複製進證據夾,卡上才改指過去
-    done=folder_history.convert(cf.HOME,[state],why,lambda: bd.set_fb(mut, live=state, by='board_server'))
+    done=folder_history.convert(cf.HOME,[state],why,lambda: bd.rewrite(mut, state, 'board_server'))
     if not done['done']:
         print(f'⚠ {why}沒有做:沒有退回點({done["reason"]})')
 
 
-def _apply_busy():
-    """現在幫你填表那一輪在跑哪一張:None 沒在跑,'*' 整批在跑(不知道是哪一張)。"""
-    st=run_status('apply')
-    return (st.get('url') or '*') if st.get('running') else None
+def _apply_has(st,u):
+    """正在跑的那一輪是不是正拿著這一張的頁:點名的,或整批跑到它了(卡是正在填、正在送出)。"""
+    import delivery_state
+    return u in jobrun.named(st) or delivery_state.state(snapshot()['fb'].get(u)) in delivery_state.WORKING
 
 def sent_files():
     """已經填過、還在等的卡,現在要寄的檔案(哪一份、檔案內容的指紋):換檔之前先記,換完再比。"""
@@ -897,18 +942,19 @@ def run_argv(kind,args):
     if not is_real():
         return [sys.executable,os.path.join(HERE,'job_fake.py'),'--kind',kind,'--board',STATE,
                 '--mode',args.get('mode',''),'--direction',args.get('text',''),
-                '--stage',args.get('stage',''),'--url',args.get('url','')]+lim+(
+                '--stage',args.get('stage',''),*(x for u in args.get('urls') or [args.get('url','')] for x in ('--url',u))]+lim+(
                 ['--minutes',str(args['minutes'])] if args.get('minutes') else [])   # 「跑幾張」「幾分鐘」副本也照著跑
     if kind=='replies':
         return [sys.executable,os.path.join(HERE,'progress.py'),'--board',STATE]+lim+(['--url',one] if one else [])
     if kind=='apply':
         return [sys.executable,os.path.join(HERE,'fill.py'),'--stage',args['stage'],'--board',STATE]+(
-            ['--url',args['url']] if args.get('url') else [])+(['--note',args['note']] if args.get('note') else [])+(
+            [x for u in args.get('urls') or [args.get('url')] if u for x in ('--url',u)])+(['--note',args['note']] if args.get('note') else [])+(
             ['--approval-ids',json.dumps(args['approval_ids'],ensure_ascii=False,separators=(',',':'))]
             if args.get('approval_ids') is not None else [])+lim
     if kind=='prep':
+        several=args.get('urls') or ([one] if one else [])
         return [sys.executable,os.path.join(HERE,'cut_tailor.py'),'--board',STATE]+lim+(
-            ['--jids',card.card_id_from_url(one)] if one else [])
+            ['--jids',','.join(card.card_id_from_url(u) for u in several)] if several else [])
     argv=[sys.executable,os.path.join(HERE,'find.py'),'--mode',args['mode']]+lim+(
         ['--direction',args['text']] if args['mode']=='dir' else [])
     # 他在卡片/公司列上點的種子:走的還是更深,只是範圍由他指定(find 那邊統一處理)
@@ -928,8 +974,8 @@ def run_status(kind):
     else:
         st=jobrun.read(os.path.join(run_sp(kind),RUNS[kind]['status']),(RUNS[kind]['script'],'job_fake.py'))
     return {k:st[k] for k in ('phase','running','paused','n','done','msg','missing','ready','skipped','techerr','added',
-                               'mode','which','direction','step','t0','finished_at','stage','results','url',
-                               'graceful','finishing','pending','found','dropped','timeup','minutes','unadded','took','notes','dropped_by','over')
+                               'mode','which','direction','step','t0','finished_at','stage','results','url','urls','rounds',
+                               'graceful','finishing','pending','round','found','dropped','timeup','minutes','unadded','took','notes','dropped_by','over')
             if st.get(k) is not None}
 
 
@@ -937,15 +983,12 @@ def _update_busy_reason():
     for kind in RUNS:
         if run_status(kind).get('running'):
             return '看板工作正在跑，等工作結束後再更新'
+    if QUEUED:
+        return '有確認好的應徵正等著送出，等送出後再更新'
     with _BUILD_LOCK:
         if _build_state['running']:
             return '看板背景重建正在跑，等重建結束後再更新'
     return ''
-
-
-def update_in_progress():
-    with _UPDATE_CONDITION:
-        return _UPDATE_IN_PROGRESS
 
 
 def _auto_update_status_path():
@@ -1098,6 +1141,9 @@ def control_run(kind,act):
         ok,msg=jobrun.control(os.path.join(run_sp(kind),RUNS[kind]['status']),(RUNS[kind]['script'],'job_fake.py'),act,
                               hold=bd.live_lock(STATE) if STATE else None)
         st=run_status(kind)
+        if ok and act=='stop' and kind=='apply' and STATE and not st.get('running'):
+            import delivery_core
+            delivery_core.settle_board(STATE,lambda:st)     # 誰停的、停在哪張當場記:進度檔下一輪就蓋掉(#326)
     return (200 if ok else 409),dict(st,msg=msg) if not ok else st
 
 _APPROVAL_UNSET=object()
@@ -1110,7 +1156,7 @@ def start_run(kind,args,approval_id=_APPROVAL_UNSET):
     import time
     with _UPDATE_CONDITION:
         if _UPDATE_IN_PROGRESS:
-            return 409, {'msg':'正在更新，等更新結束再開始工作'}
+            return 409, {'updating':True,'msg':'正在更新，等更新結束再開始工作'}
     if kind in ('prep', 'customize', 'apply'):
         problem = _source_preflight()
         if problem:
@@ -1138,9 +1184,10 @@ def start_run(kind,args,approval_id=_APPROVAL_UNSET):
     try: limit=max(0,min(500,int(args.get('limit') or 0)))
     except (TypeError,ValueError): limit=0
     one=str(args.get('url') or '')
-    if one and kind in ('prep','replies'):
+    several=[one] if one else [str(u) for u in args.get('urls') or []] if kind in ('prep','apply') else []     # 只做這幾張(自動流程點名的)
+    if several and kind in ('prep','replies'):
         fb0=snapshot()['fb']
-        if kind=='prep' and (fb0.get(one) or {}).get('app')!='prep': return 400,{'msg':'這張不在「準備履歷」那一階'}
+        if kind=='prep' and any((fb0.get(u) or {}).get('app')!='prep' for u in several): return 400,{'msg':'這張不在「準備履歷」那一階'}
         if kind=='replies':
             import progress   # 查應徵進度查哪幾張只有一份規則:已投出的,加上送出結果不明的
             if one not in progress.to_check(fb0): return 400,{'msg':'這張不在已投出,也不是送出結果不明'}
@@ -1238,13 +1285,15 @@ def start_run(kind,args,approval_id=_APPROVAL_UNSET):
             import form_record
             if not note and not form_record.to_translate(fb,url) and not any(x.get('refill') for x in (m.get('form') or {}).get('f',[])):
                 return 400,{'msg':'寫一下要 agent 改什麼'}
-        args={'stage':stage,'url':url,'note':note,'limit':0 if url else limit}
+        if several and not url and stage!='fill': return 400,{'msg':'一次點名好幾張只能填表'}
+        args={'stage':stage,'note':note,'limit':0 if several else limit,**jobrun.cards(several)}
         if stage=='submit': args['approval_ids']=approval_ids
     if kind in ('prep','replies'):
-        args={'limit':0 if one else limit,'url':one}
+        args={'limit':0 if one or several else limit,'url':one,'urls':several}
     if kind=='add':
         import add_job
-        urls=[u for u in re.split(r'\s+',str(args.get('text') or '')) if re.match(r'https?://',u)][:30]
+        urls=[u for u in re.split(r'\s+',str(args.get('text') or '')) if re.match(r'https?://',u)]
+        if len(urls)>30: return 400,{'msg':f'一次最多貼 30 個網址,這次有 {len(urls)} 個,一個都還沒加;分幾次貼'}
         if not urls and not add_job.waiting(): return 400,{'msg':'貼一個以上的職缺網址(http 開頭)'}   # 沒貼網址:接著寫上次沒寫完的
         args={'urls':urls}
     if kind in ('apply', 'replies', 'sync') and is_real():
@@ -1255,7 +1304,7 @@ def start_run(kind,args,approval_id=_APPROVAL_UNSET):
                          'msg':f'這個動作需要 agent 的瀏覽器(ego):{ego["reason"]}。到「⚙ 設定 → 🤖 Agent 與瀏覽器」按「檢查 ego」看怎麼補。'}
     with _UPDATE_CONDITION:
         if _UPDATE_IN_PROGRESS:
-            return 409, {'msg':'正在更新，等更新結束再開始工作'}
+            return 409, {'updating':True,'msg':'正在更新，等更新結束再開始工作'}
         with _RUN_LOCK:
             st=run_status(kind)
             if st.get('running'): return 409,st
@@ -1264,6 +1313,7 @@ def start_run(kind,args,approval_id=_APPROVAL_UNSET):
             if other:
                 return 409,{'other':True,'msg':{'replies':'查應徵進度','apply':'幫你填表','sync':'全部同步'}[other]+'正在用 agent 的瀏覽器,等它跑完再按'}
             env=run_env(kind,args); sp=run_sp(kind)
+            whole=jobrun.one_card(st,args.get('url')) if kind=='replies' else {}   # 單查一張不蓋掉每天那一輪的結果
             with open(os.path.join(sp,kind+'_launch.out'),'w') as log:
                 p=subprocess.Popen(run_argv(kind,args),cwd=REPO,env=env,stdout=log,stderr=subprocess.STDOUT,
                                    start_new_session=True)
@@ -1271,10 +1321,21 @@ def start_run(kind,args,approval_id=_APPROVAL_UNSET):
             # 先落啟動證據再開等待執行緒;跟 Popen 同在 _RUN_LOCK 裡,重開後 run_status 仍看得到這次派工。
             jobrun.write(os.path.join(sp,RUNS[kind]['status']),
                          {'phase':'start','pid':p.pid,'t0':time.time(),'mode':args.get('mode',''),
-                          'direction':args.get('text',''),'stage':args.get('stage',''),'url':args.get('url','')})
+                          'direction':args.get('text',''),'stage':args.get('stage',''),'url':args.get('url',''),
+                          **({'urls':args['urls']} if args.get('urls') else {}),**whole})
             if PILOT:   # 這一輪跑完,自動流程接著看下一步(不另開輪詢)
-                threading.Thread(target=lambda: (p.wait(), PILOT.kick()),daemon=True).start()
+                threading.Thread(target=lambda: (p.wait(), PILOT.kick(), _collect_workspaces()),daemon=True).start()
             return 200,run_status(kind)
+
+
+def _collect_workspaces():
+    """同步、查應徵進度跑完(做完、停掉、當掉都算):收它開的工作區。看板起來時也收一次,補上次關掉之前沒收到的(#440)。"""
+    import chrome_door
+    try:
+        if is_real() and snapshot()['fb'].get('__browser_cleanup__'):
+            chrome_door.close_if_idle(STATE)
+    except (OSError, bd.BoardError) as e:
+        print(f'⚠ 這次沒收 agent 的工作區,下一輪跑完再收:{e}')
 
 
 # ---- 流程自動往下跑(tools/autopilot.py):替他按「跑準備區／可投遞／讓 agent 填表／查回音」,不會替他送出 ----
@@ -1286,6 +1347,8 @@ def start_pilot():
                           report=lambda *x,**k: agent_report.report(*x,live=STATE,**k),build=trigger_build)
     PILOT.start()
 
+
+MAX_BODY=100*1024*1024   # 上傳檔案另有 20 MB 的上限(settings_api.put_file),這裡只擋離譜的
 
 class H(BaseHTTPRequestHandler):
     def _send(self,code,body,ctype='text/html; charset=utf-8'):
@@ -1303,6 +1366,8 @@ class H(BaseHTTPRequestHandler):
         # 看到的履歷是上一版、階段數字對不上、以為管線沒跑。這種錯不會報錯,只會誤導。
         self.send_header('Cache-Control','no-store, no-cache, must-revalidate, max-age=0')
         self.send_header('Pragma','no-cache')
+        if 'svg' in ctype: self.send_header('Content-Security-Policy',"script-src 'none'")   # 圖檔直接打開時,裡面夾的程式不准在看板網址下跑
+        self.send_header('X-Frame-Options','SAMEORIGIN')   # 別的網站不能把看板藏在透明框裡騙他按「確認送出」
         self.send_header('Content-Length',str(len(b))); self.end_headers()
         try:
             self.wfile.write(b)
@@ -1320,12 +1385,27 @@ class H(BaseHTTPRequestHandler):
                   +html.escape(msg)+'</p>')
             return self._send(423,page)
         self._json(423,{'ok':False,'err':'tampered','msg':msg})
-    def do_GET(self):
-        try: self._do_GET()
+    def send_response(self,*a,**k):
+        self._replied=True
+        super().send_response(*a,**k)
+    def _answer(self,act):
+        """出錯也要回話:不接的話這條執行緒直接結束、連線斷掉,畫面只剩「Failed to fetch」,看不出是哪裡錯(#894)。
+        GET 回純文字不回 JSON:輪詢讀到讀不懂的字就當這次沒拿到,不會把錯誤訊息當成看板資料。"""
+        self._replied=False
+        try: act()
         except bd.BoardError as e: self._tampered(e)
-    def do_POST(self):
-        try: self._do_POST()
-        except bd.BoardError as e: self._tampered(e)
+        except Exception as e:  # noqa: BLE001 — 每個請求的最外層:原因印進紀錄、回給畫面
+            self.close_connection=True
+            if self._replied and isinstance(e,ConnectionError): return   # 還沒收完就關掉分頁
+            traceback.print_exc()
+            if self._replied: return
+            msg=f'看板程式出錯,這一步沒有做完:{type(e).__name__}: {str(e)[:160]}'
+            if self.command=='GET': self._send(500,msg,'text/plain; charset=utf-8')
+            else: self._json(500,{'ok':False,'msg':msg})
+    def do_GET(self): self._answer(self._do_GET)
+    def do_POST(self): self._answer(self._do_POST)
+    def do_PUT(self): self._answer(self._do_PUT)
+    def do_DELETE(self): self._answer(self._do_DELETE)
     def _do_GET(self):
         if self._foreign(False): return
         if self.path in ('/','/index.html'):
@@ -1357,9 +1437,6 @@ class H(BaseHTTPRequestHandler):
                 else: self._json(200,preview)
         elif self.path=='/api/ship-files' or self.path.startswith('/api/ship-files?'):
             self.do_GET_ship_files()
-        elif self.path=='/api/masters':
-            d=snapshot()['parts']
-            self._json(200,d['data'].get('masters') or [])
         elif self.path=='/api/jobs':
             self.do_GET_jobs()
         elif self.path=='/api/next':
@@ -1391,20 +1468,7 @@ class H(BaseHTTPRequestHandler):
                 with open(f,'rb') as fh: self._send(200,fh.read(),'image/jpeg' if f.lower().endswith(('.jpg','.jpeg')) else 'image/png')
             else: self._send(404,'沒有截圖','text/plain; charset=utf-8')
         elif self.path.startswith('/api/evidence-folder?'):
-            from html import escape
-            from urllib.parse import urlencode
-            import evidence
-            card_id, round_id = self._q('c'), self._q('r')
-            folder = evidence.round_dir(card_id, round_id, STATE)
-            if not folder:
-                return self._send(404,'沒有這輪證據','text/plain; charset=utf-8')
-            files = sorted(entry.name for entry in os.scandir(folder)
-                           if entry.is_file(follow_symlinks=False) and evidence.FILE.fullmatch(entry.name))
-            body = '<!doctype html><meta charset="utf-8"><title>證據輪次</title><h1>證據輪次</h1><ul>'
-            body += ''.join(
-                '<li><a href="/api/evidence-file?' + escape(urlencode({'c': card_id, 'r': round_id, 'f': name}), quote=True)
-                + '">' + escape(name) + '</a></li>' for name in files) + '</ul>'
-            self._send(200,body)
+            self.do_GET_evidence_folder()
         elif self.path.startswith('/api/evidence-file?'):
             import mimetypes
             import evidence
@@ -1424,26 +1488,6 @@ class H(BaseHTTPRequestHandler):
             if ctype.startswith('text/') or name.lower().endswith(('.json', '.jsonl', '.log')):
                 ctype = 'text/plain; charset=utf-8'
             self._send(200,body,ctype)
-        elif self.path.startswith('/api/sync-evidence?'):
-            import mimetypes
-            import evidence
-            round_id, name = self._q('r'), self._q('f')
-            # 平台履歷上的清單是同步那一輪拍的,或填表那一輪發來的(fill._publish_fixed)
-            folder = (evidence.flow_round_dir('sync', round_id, STATE)
-                      or evidence.flow_round_dir('fill', round_id, STATE))
-            path = os.path.join(folder or '', name)
-            try:
-                if (not folder or not evidence.FILE.fullmatch(name)
-                        or not name.lower().endswith(('.png', '.jpg', '.jpeg'))
-                        or os.path.commonpath((folder, os.path.realpath(path))) != folder
-                        or os.path.islink(path) or not os.path.isfile(path)):
-                    return self._send(404, '沒有這張同步截圖', 'text/plain; charset=utf-8')
-                with open(path, 'rb') as f:
-                    body = f.read()
-            except (OSError, ValueError):
-                return self._send(404, '沒有這張同步截圖', 'text/plain; charset=utf-8')
-            ctype = mimetypes.guess_type(name)[0] or 'image/png'
-            self._send(200, body, ctype)
         elif self.path.split('?',1)[0]=='/api/rev':   # 舊分頁還會帶 ?sync=1:照樣只回版本,同步改由頁面 POST /api/source-sync
             # 輪詢只拿這一個小包:版本(標記變了沒)、gen(看板資料重建過沒)、building。
             # 以前頁面每 20 秒抓一次 /api/jobs 只為了讀裡面的 gen,那一包 1.26MB,
@@ -1486,12 +1530,10 @@ class H(BaseHTTPRequestHandler):
             # job 有帶就給那一場看到的版本(有這場版就是這場版),表單才改得到這場的字
             it=ib.effective(ib.normalize(bank),self._q('job'),self._q('id')) if self._q('job') else next(
                 (x for x in bank.get('items') or [] if x.get('id')==self._q('id')),None)
-            self._json(200 if it else 404,{'ok':bool(it),'form':ib.to_form(it) if it else None,
+            form=ib.to_form(it) if it else None
+            if form and self._q('job'): form['rev']=ib.variant_rev(it)   # 存這場版比的是這場看到的字,不是題目本身的 rev
+            self._json(200 if it else 404,{'ok':bool(it),'form':form,
                                           'cats':bank.get('cats') or ib.DEFAULT_CATS})
-        elif self.path.startswith('/api/text?'):
-            import settings_api as sa
-            t,err=sa.text_of(self._q('path'))
-            self._json(200 if not err else 400,{'ok':not err,'text':t,'msg':err})
         elif self.path.startswith('/api/log?'):
             import settings_api as sa
             k=self._q('kind')
@@ -1534,19 +1576,35 @@ class H(BaseHTTPRequestHandler):
         return (parse_qs(urlparse(self.path).query).get(k) or [''])[0]
     def _json(self,code,obj):
         self._send(code,json.dumps(obj,ensure_ascii=False),'application/json; charset=utf-8')
+    def _bad_length(self):
+        """Content-Length 不是正常的大小就先回絕(回 True):負數會一直等下去,太大會把記憶體吃光。"""
+        size=self.headers.get('Content-Length') or '0'
+        if not re.fullmatch(r'[0-9]+',size):
+            self._json(400,{'ok':False,'msg':'看板送來的資料大小不對,重新整理看板再試一次'}); return True
+        if int(size)>MAX_BODY:
+            self._json(413,{'ok':False,'msg':'送來的資料太大'}); return True
+        return False
     def _body(self):
+        """送來的內容,整份收到才算數。半路斷線只收到一部分就回 400、回 None:照存會用半個檔蓋掉好的那一份。"""
         n=int(self.headers.get('Content-Length','0') or 0)
-        return self.rfile.read(n) if n else b''
+        data=self.rfile.read(n) if n else b''
+        if len(data)==n: return data
+        self.close_connection=True
+        self._json(400,{'ok':False,'msg':'只收到一部分就斷線了,什麼都沒有存,原本的還在;再送一次'})
     def _json_body(self):
         """看板送來的 JSON 物件。讀不懂(編碼、JSON 壞掉、不是物件)就先回 400,回 None。"""
+        raw=self._body()
+        if raw is None: return None
         try:
-            body=json.loads(self._body().decode('utf-8') or '{}')
+            body=json.loads(raw.decode('utf-8') or '{}')
         except ValueError:   # JSON 或編碼壞掉(UnicodeDecodeError 也是 ValueError)
             body=None
         if not isinstance(body,dict):
             self._json(400,{'ok':False,'msg':'看板送來的資料格式不對,重新整理看板再試一次'})
             return None
         return body
+    _TAILNET = ipaddress.ip_network('100.64.0.0/10')      # Tailscale 發的位址都在這一段
+
     def _host_ok(self, host):
         """這個 Host(或 Origin 的主機)是不是這個伺服器自己:綁的位址、本機名稱,
         綁在 Tailscale 位址時也認 MagicDNS 名稱(*.ts.net)。"""
@@ -1555,15 +1613,16 @@ class H(BaseHTTPRequestHandler):
         ok = {f'{ip}:{port}'}
         if ip in ('127.0.0.1', '::1'):
             ok |= {f'127.0.0.1:{port}', f'localhost:{port}', f'[::1]:{port}'}
-        return host in ok or (str(ip).startswith('100.') and host.endswith(f'.ts.net:{port}'))
+        return host in ok or (ipaddress.ip_address(ip) in H._TAILNET and host.endswith(f'.ts.net:{port}'))
 
     def _foreign(self, write):
         """別的網站冒用看板就擋掉(回 True)。
         看板會派有完整權限的 agent:你開著看板時逛到的網站,可以直接對 127.0.0.1 送 POST(簡單請求不用先問),
         也可以用 DNS rebinding 把自己的網域指到 127.0.0.1 讀資料。
         ① Host 一定要是這個伺服器自己(擋 rebinding,讀寫都擋);
-        ② 會改東西的請求:瀏覽器標了跨站(Sec-Fetch-Site)或 Origin 不是自己就擋。
-        本機程式(curl、agent 工具)不帶 Origin,照常可以用。"""
+        ② 會改東西的請求:瀏覽器標了跨站(Sec-Fetch-Site)或 Origin 不是自己就擋;
+        ③ 兩個都沒有的不是看板頁面送的(瀏覽器送出一定帶),也擋:派出去的 agent 改卡片只走它的小工具,
+        那裡才核對交件和引段(#531)。擋的是順手打 API,擋不了存心偽造標頭的程式。讀的不擋。"""
         why = ''
         if not self._host_ok(self.headers.get('Host')):
             why = '不認得的主機名稱(可能是別的網站冒用)'
@@ -1575,17 +1634,20 @@ class H(BaseHTTPRequestHandler):
             elif origin and not (origin.lower().startswith('http://')
                                  and self._host_ok(origin.split('://', 1)[1].split('/', 1)[0])):
                 why = '別的網站送來的請求'
+            elif not origin and not site:
+                why = '不是從看板頁面送來的,不收;agent 改卡片用它的小工具'
         if why:
             self._json(403, {'ok': False, 'err': 'foreign', 'msg': why})
             return True
         return False
 
-    def do_PUT(self):
+    def _do_PUT(self):
         """上傳檔案:body 就是檔案本身(不用 multipart)。/api/file?path=resume/x.pdf 存進資料夾;
         /api/card-file?u=<職缺網址>&name=<檔名> 是「📎 這張用自己的檔」,存進 custom/ 並記在那張卡上。"""
-        if self._foreign(True): return
+        if self._foreign(True) or self._bad_length(): return
         import settings_api as sa
         data=self._body()
+        if data is None: return
         if self.path.startswith('/api/file?'):
             before=sent_files()
             rel,err=sa.put_file(self._q('path'),data)
@@ -1616,7 +1678,7 @@ class H(BaseHTTPRequestHandler):
             trigger_build()
             return self._json(200,{'ok':True,'path':rel})
         self._send(404,'not found','text/plain; charset=utf-8')
-    def do_DELETE(self):
+    def _do_DELETE(self):
         if self._foreign(True): return
         import settings_api as sa
         if self.path.startswith('/api/file?'):
@@ -1628,23 +1690,25 @@ class H(BaseHTTPRequestHandler):
             return self._json(200,{'ok':removed})
         self._send(404,'not found','text/plain; charset=utf-8')
     def do_POST_bank(self):
-        """🎤 面試準備:body = {op, item?, id?, job?, kind?},照 interview_bank.apply(題目/出處/面試時間)。回整份新的 bank。"""
+        """🎤 面試準備:body = {op, item?, id?, job?, kind?},照 interview_bank.apply(題目/出處/面試時間)。
+        回整份新的 bank;拿掉東西的那幾種(del、kind 空的 link 和 variant)另外回復原單 undo,原樣送 restore 就放回去。"""
         import interview_bank as ib
         body=self._json_body()
         if body is None: return
         op=body.get('op')
-        if op not in ('put','del','link','stage','round','share','variant'): return self._json(400,{'ok':False,'msg':'不知道要做什麼'})
+        if op not in ('put','del','link','stage','round','share','variant','restore'): return self._json(400,{'ok':False,'msg':'不知道要做什麼'})
         out={}
         def mut(data,fb):
-            data['bank']=ib.apply(data.get('bank'),op,body.get('item'),body.get('id'),body.get('job'),body.get('kind'))
-            out['bank']=data['bank']
+            before=data.get('bank')
+            out['bank']=data['bank']=ib.apply(before,op,body.get('item'),body.get('id'),body.get('job'),body.get('kind'))
+            if op=='del' or op in ('link','variant') and body.get('kind') is None: out['undo']=ib.slip(before,out['bank'])
         try:
             bd.set_data(mut,live=STATE)
         except ValueError as e:
             return self._json(400,{'ok':False,'msg':str(e)})
         note_saved()
         prerender_sheets()
-        return self._json(200,{'ok':True,'bank':out['bank']})
+        return self._json(200,{'ok':True,**out})
     def do_POST_settings(self):
         import settings_api as sa
         body=self._json_body()
@@ -1680,6 +1744,10 @@ class H(BaseHTTPRequestHandler):
             if not recorded:
                 return self._json(409, {'ok':False,'msg':'同步清單已更新，請重整設定後看最新一版'})
             return self._json(200, {'ok':True,'version':version})
+        if act=='resume_lang_ok':   # 「英文不用改」:現在這樣就算對上(#552)
+            import resume_langs
+            resume_langs.behind(str(body.get('id') or ''), str(body.get('lang') or ''), accept=True)
+            return self._json(200, {'ok':True,'lang_behind':resume_langs.all_behind()})
         if act=='skill':
             skill,msg=sa.create_skill(body.get('name'),body.get('content'),body.get('kind'))
             if skill: note_saved()
@@ -1738,6 +1806,25 @@ class H(BaseHTTPRequestHandler):
         trigger_build()
         if PILOT: PILOT.kick()
         return self._json(200,{'ok':True,'version':sa.version()})   # 同一頁接著再存(上傳後自動存)要帶這一版
+    def do_GET_evidence_folder(self):
+        """看板「開啟這輪證據」:一輪(r,可以好幾輪)存下的每個檔,寫明是什麼。c 是那張卡的網址,沒有卡的留空。
+        檔本身照原樣從證據夾給(/api/evidence-file),不另外複製。"""
+        from html import escape
+        from urllib.parse import urlencode, urlparse, parse_qs
+        import evidence
+        card, body = self._q('c'), ''
+        for round_id in dict.fromkeys(parse_qs(urlparse(self.path).query).get('r') or ['']):
+            if not evidence.ROUND.fullmatch(round_id):
+                return self._send(404,'沒有這輪證據','text/plain; charset=utf-8')
+            folder = evidence.round_dir(card, round_id, STATE)
+            files = sorted((evidence.what_is(entry.name), entry.name) for entry in os.scandir(folder)
+                           if entry.is_file(follow_symlinks=False) and evidence.FILE.fullmatch(entry.name)) if folder else []
+            body += '<h2>' + escape(evidence.title(round_id)) + '</h2>' + ('<ul>' + ''.join(
+                '<li><a href="/api/evidence-file?' + escape(urlencode({'c': card, 'r': round_id, 'f': name}), quote=True)
+                + '">' + escape(name) + '</a> ' + escape(what) + '</li>' for (_order, what), name in files) + '</ul>' if files else
+                f'<p>這一輪的證據已經不在了:沒有卡片或筆記指著的,只留最近 {evidence.KEEP} 輪。</p>')
+        self._send(200,'<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
+                   '<title>這輪證據</title><h1>這輪證據</h1>' + body)
     def do_GET_prompt(self):
         """看板上每一顆會派 agent 的按鈕旁邊的「📝 prompt」:按下去會送給 agent 的那一份,當場組給他看。
         prompt 是程式寫的,不用等跑完才知道它拿什麼去問。組的時候不派 agent、不連網、不寫任何檔。
@@ -1825,10 +1912,12 @@ class H(BaseHTTPRequestHandler):
         snap=snapshot(); d=snap['parts']
         # 驗收結果(status)也在職缺資料裡,要一起給:以前只給 jobs,重驗過之後頁面上的
         # 「⛔ 驗收未通過」還是舊的那一批,要他自己重整。
+        import resume_langs
         jobs=d['data'].get('jobs',[])
         self._json(200,{'building':building,'gen':cur_gen(),'jobs':page_jobs(jobs),
                                    'ship_files':ship_files_of(jobs,snap['fb']),
-                                   'status':d['data'].get('status'),'research':d['data'].get('research')})
+                                   'status':d['data'].get('status'),'research':d['data'].get('research'),
+                                   'lang_behind':resume_langs.all_behind()})
 
     def do_POST_live_shot(self):
         """👀 代投那張分頁「現在」的整頁畫面:agent 的視窗開在螢幕外(不搶他的畫面),他要看真的頁面就看這張。
@@ -1839,7 +1928,7 @@ class H(BaseHTTPRequestHandler):
         if body is None: return
         u=str(body.get('u') or '')
         ast=run_status('apply')
-        if ast.get('running') and ast.get('url')==u:
+        if ast.get('running') and _apply_has(ast,u):
             # agent 正拿著這一頁在填/改/送:這時用同一段對話去截,會搶它的分頁、甚至把它那一輪收掉
             return self._send(409,'Agent 正在處理這一張,跑完再看(進度在最上面的「🚀 填表進度」)','text/plain; charset=utf-8')
         # 照這張卡記的那一家的門路截(chrome_door):那一家停用、移除或卡上沒記,那一頁接不回來,跟卡上講的一樣要重填
@@ -1902,7 +1991,7 @@ class H(BaseHTTPRequestHandler):
         return self._json(200,{'ok':True,'id':key})
 
     def _do_POST(self):
-        if self._foreign(True): return
+        if self._foreign(True) or self._bad_length(): return
         if self.path=='/api/update/check':   # 他按「現在檢查」:當場問遠端,不等每小時那一次
             return self._json(200,update_status(force=True))
         if self.path=='/api/live/shot':
@@ -1918,16 +2007,20 @@ class H(BaseHTTPRequestHandler):
             if body is None:return
             u=body.get('u') or ''
             # 每張卡一個工作區:只擋 agent 正在處理的那一張,別張照樣能接手
-            if run_status('apply').get('running') and run_status('apply').get('url')==u:
+            ast=run_status('apply')
+            if ast.get('running') and _apply_has(ast,u):
                 return self._json(409,{'ok':False,'msg':'Agent 正在處理這一張,等它停下再接手'})
             import chrome_door, delivery_state as ds
             m=snapshot()['fb'].get(u) or {}
-            if ds.state(m)!='stuck' or not (m.get('apply') or {}).get('workspace'):
+            if not (m.get('apply') or {}).get('workspace'):
                 return self._json(200,{'ok':True,'handoff':False})
             try:
                 door=chrome_door.for_card(m.get('apply'))
+                if ds.state(m)!='stuck' and not door.held_by_user():     # 已經在他手上的頁截不到,帶他過去(#767)
+                    return self._json(200,{'ok':True,'handoff':False})
                 receipt=door.hand_off()
             except (chrome_door.Unreachable,chrome_door.NotNow) as e:
+                if ds.state(m)!='stuck': return self._json(200,{'ok':True,'handoff':False})   # 截圖那條路會照實說原因、該重填的改成重填
                 return self._json(503,{'ok':False,'msg':str(e)})
             return self._json(200,{'ok':True,'handoff':True,'shown':(receipt or {}).get('shown'),
                                   'page':(receipt or {}).get('page'),'site':(receipt or {}).get('site'),
@@ -2117,13 +2210,20 @@ def main():
         migrate_marks(STATE)   # 舊資料寫回成現在的樣子:自動流程第一次盤點、頁面第一次載入之前
         if is_real():
             cf.upgrade_file()          # 設定檔裡現在不用的舊設定寫回拿掉
+            import sync_records
+            if why:=sync_records.upgrade_file():
+                print('⚠ 平台履歷登記表的舊清單沒有清:'+why)
+        if is_real(): tell_unsent()   # 副本上的確認不是這個看板收的,不講
         start_pilot()  # 所有埠先綁好，首次盤點仍在開始接受 HTTP 前完成
+        threading.Thread(target=_collect_workspaces,daemon=True).start()
         RUNNING_VERSION=code_version()
         launchd=os.environ.get('JOBSALVO_LAUNCHD')=='1'
         if launchd and is_real(): _resume_deferred_build()
         threading.Thread(target=_watch,args=(srvs,RUNNING_VERSION,launchd),daemon=True).start()
         if launchd and is_real():
             threading.Thread(target=_automatic_update_loop,daemon=True).start()
+            import board_words   # 開發者親手送過第一次才會更新(#762)
+            threading.Thread(target=board_words.keep_pushed,args=(STATE,threading.Event()),daemon=True).start()
         for h in hosts:
             if h == '::1' and not any(server.server_address[0] == h for server in srvs):
                 continue
@@ -2145,9 +2245,10 @@ def main():
             for p in [x for x in _PROC.values() if x and x.poll() is None]:
                 p.terminate()
                 with contextlib.suppress(subprocess.TimeoutExpired): p.wait(timeout=10)
-            shutil.rmtree(tmp,ignore_errors=True)
-            if os.path.exists(tmp):
-                print('副本的暫存資料夾刪不掉,要手動清:'+tmp,file=sys.stderr)
+            if not a.sandbox_home:       # 開副本的人給的資料夾他還要用(看板檢查換埠會再開一次),由他自己收
+                shutil.rmtree(tmp,ignore_errors=True)
+                if os.path.exists(tmp):
+                    print('副本的暫存資料夾刪不掉,要手動清:'+tmp,file=sys.stderr)
     if launchd and code_version()!=RUNNING_VERSION:
         raise SystemExit(75)
 

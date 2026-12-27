@@ -25,6 +25,7 @@ sys.path.insert(0, HERE)
 import _env  # noqa: E402  測試跑在暫存資料夾
 import agent_run as ar        # noqa: E402
 import board_doc as bd        # noqa: E402
+import board_server as bs     # noqa: E402
 import config as cf           # noqa: E402
 
 TOOLS = os.path.abspath(os.path.join(HERE, '..', 'tools'))
@@ -89,7 +90,7 @@ class AgentHasNoBoardLocation(unittest.TestCase):
         argv = [sys.executable, self.script, TOOLS, self.work, U, K]
         with mock.patch.dict(os.environ, {'AGENT_BOARD': self.copy}), \
                 mock.patch.object(ar, 'argv_for', return_value=(argv, cf.HOME)), \
-                mock.patch.object(ar, 'prompt_stdin', return_value=None):
+                mock.patch.object(ar, 'prompt_stdin', return_value=''):
             proc = ar.launch(prompt, os.path.join(self.work, 'agent.log'), cf.HOME, board=self.copy)
         proc.wait(60)
         with open(os.path.join(self.work, 'agent.log'), encoding='utf-8') as f:
@@ -298,6 +299,33 @@ class BoardPage(HttpBase):
         self.assertEqual(self.req('/')[0], 200)
         self.assertEqual(_env.read_fb(self.path)[u]['s'], 'dislike')
 
+    def test_an_upload_that_fails_on_the_server_is_answered_with_the_reason(self):
+        """伺服器處理到一半出錯:照樣回話、講原因;以前直接斷線,畫面只有「Failed to fetch」(#894)。"""
+        put = lambda: self.req('/api/file?path=resume/x.md', method='PUT', data='示範'.encode())  # noqa: E731
+        with mock.patch('settings_api.put_file', side_effect=PermissionError(13, 'Permission denied')), \
+                contextlib.redirect_stderr(io.StringIO()) as log:
+            code, body, _h = put()
+        self.assertEqual(code, 500)
+        self.assertIn('Permission denied', json.loads(body)['msg'])
+        self.assertIn('Traceback', log.getvalue())
+        self.assertEqual(put()[0], 200)                                  # 下一次照常
+
+    def test_a_poll_that_fails_on_the_server_is_not_mistaken_for_board_data(self):
+        """輪詢的 GET 出錯回純文字:頁面讀不懂就當這次沒拿到,不會拿錯誤訊息換掉整份看板。"""
+        with mock.patch.object(bs, 'snapshot', side_effect=OSError('disk')), contextlib.redirect_stderr(io.StringIO()):
+            code, body, _h = self.req('/api/state')
+        self.assertEqual(code, 500)
+        with self.assertRaises(ValueError):
+            json.loads(body)
+
+    def test_uploading_or_deleting_after_a_sneaked_edit_says_so(self):
+        u = next(iter(_env.read_fb(self.path)))
+        self.req('/api/save', {'cmds': [{'u': u, 'set': {'s': 'meh'}}]})
+        sneak(self.path, lambda fb: fb[u].__setitem__('s', 'grow'))
+        for method, data in (('PUT', b'x'), ('DELETE', None)):
+            code, body, _h = self.req('/api/file?path=resume/x.md', method=method, data=data)
+            self.assertEqual((code, json.loads(body)['err']), (423, 'tampered'), method)
+
     def test_after_a_sneaked_edit_the_page_says_so_and_saving_stops(self):
         u = next(iter(_env.read_fb(self.path)))
         self.req('/api/save', {'cmds': [{'u': u, 'set': {'s': 'meh'}}]})
@@ -334,10 +362,6 @@ class WritesAtTheSameTime(unittest.TestCase):
             t.join()
         self.assertEqual(errors, [])
         self.assertEqual(os.listdir(d), ['f'])
-
-
-if __name__ == '__main__':
-    unittest.main()
 
 
 class BoardIdentity(unittest.TestCase):

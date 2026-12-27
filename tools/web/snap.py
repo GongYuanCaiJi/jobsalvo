@@ -100,6 +100,7 @@ def render(phase: str, pages, material) -> str:
         lines.append(say('WORKSPACE_EMPTY').text)
     for page in pages:
         lines.append(f'[{page._seen_tab}] {page._seen_url} ({page._seen_status.value})')
+        lines += [f'讀法:{seen.route(page)}'] if page._seen_via and page._seen_status in (seen.Status.READ, seen.Status.TOO_LONG) else []
         lines += [page._seen_why] if page._seen_why else []
         lines += [f'截圖沒取得：{page._seen_shot_why}'] if page._seen_shot_why else []
     lines += [f'{part.n}. {part.text}' for part in material.parts]

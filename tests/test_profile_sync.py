@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _env  # noqa: E402
 import config as cf  # noqa: E402
 import board_doc  # noqa: E402
+import form_record  # noqa: E402
 import markdown_pdf  # noqa: E402
 import profile_registry  # noqa: E402
 import source_sync  # noqa: E402
@@ -61,6 +62,24 @@ class ProfileIdentity(unittest.TestCase):
                                               'edit': 'https://pda.104.com.tw/profile?vno=1'}}}, file)
         self.assertEqual(ps.platform_of('https://www.104.com.tw/job/1'), '104')
 
+    def test_a_registry_moved_to_host_names_is_found_by_the_old_names_again(self):
+        """沒合併的一版把登記表的平台名換成主機名(_legacy_keys 記著舊名):填表照樣找得到登記的那一份與它的專用答案。"""
+        url = 'https://profile.104.com.tw/me?vno=1'
+        with open(profile_registry.path(), 'w', encoding='utf-8') as file:
+            json.dump({'104.com.tw': {'zh/general': {'read': url, 'edit': url}},
+                       '_legacy_keys': {'104': ['104.com.tw']}}, file)
+        job = {'id': 'https://www.104.com.tw/job/1', 'resume': {'recommend': 'general', 'lang': 'zh'}}
+        self.enterContext(patch.object(cf, 'RESUMES', {'general': {'files': {}}}))
+        self.enterContext(patch.object(cf, 'LANGS', ['zh']))
+
+        self.assertEqual(ps.decided(job, {}, job['id']).get('fixed_url'), url)
+        fb = {'__ans__': [{'k': 'hours', 'q': '工作時段', 'v': '日班', 'platform': '104', 'profile': 'zh/general'}],
+              job['id']: {'apply': {'delivery': {'method': 'platform_profile', 'profile_url': url}}}}
+        self.assertEqual([row['k'] for row in form_record.platform_answers(fb, job['id'])], ['hours'])
+        ps.remember_name('104', 'zh', 'general', '中文版')      # 之後存檔就存成舊名,同一份不變成兩份
+        self.assertEqual([row[:3] for row in ps.slots()], [('104', 'zh', 'general')])
+        self.assertEqual(ps.where('104', 'zh', 'general')['name'], '中文版')
+
     def test_registering_a_platform_fills_its_editable_host_list(self):
         ps.remember('board', 'zh', 'general', 'https://pda.board.example/profile?vno=1')
         self.assertEqual(ps.registry()['board']['hosts'], ['pda.board.example'])
@@ -80,6 +99,12 @@ class ProfileIdentity(unittest.TestCase):
         url = 'http://127.0.0.1:8765/apply?platform=104.com.tw'
         self.assertIsNone(ps.platform_of(url))
         self.assertEqual(ps.profile_key(url), '127.0.0.1')
+
+    def test_an_unencrypted_page_is_kept_only_on_this_computer(self):
+        for url, kept in (('http://localhost:8765/records', True), ('http://[::1]:8765/records', True),
+                          ('http://localhost.example.com/records', False), ('http://127.0.0.1@example.com/records', False)):
+            with self.subTest(url=url):
+                self.assertEqual(ps.remember_application_history('board', url), kept)
 
     def test_a_host_listed_by_two_platforms_is_not_guessed(self):
         ps.set_hosts('one', ['board.example'])
@@ -251,6 +276,35 @@ class SyncBaseline(unittest.TestCase):
         self.assertEqual(ps.status()[0]['sync_review'], {'version': 'round-two', 'reviewed': False})
         status = ps.status()[0]
         self.assertEqual(status['sync_visuals'], [{**latest, 'pages_compared': []}])
+
+    def test_old_lists_nobody_can_open_are_cleared_and_every_visible_list_stays(self):
+        # #608:登記表只加不減。設定頁只看最新一版、卡片只看那張卡每一處的最後一列;清掉的先留得到退回點
+        card, page = 'https://jobs.example/1', {'7:p1': {'page': {'url': 'https://platform.example/edit', 'text': '長' * 5000}}}
+        reg = ps._load_registry()
+        entry = reg['platform.example']['zh/one']
+        entry.update(name='使用者取的名稱', sync_version='r3', sync_visuals=[
+            {'evidence': 'r1', 'item': '作品', 'before_pages': page, 'after_pages': page},
+            {'evidence': 'r1', 'item': '作品', 'card': card, 'before_pages': page, 'after_text': '這張卡舊的一列'},
+            {'evidence': 'r2', 'item': '作品', 'card': card, 'after_text': '這張卡最後一列'},
+            {'evidence': 'r3', 'item': '作品', 'before_pages': page, 'after_pages': page, 'after_text': '最新一版'}])
+        ps._save_registry(reg)
+        shown = ps.status()[0]['sync_visuals']
+        self.assertEqual(shown[0]['pages_compared'][0]['after_url'], 'https://platform.example/edit')
+
+        self.assertEqual(sync_records.upgrade_file(), '')
+
+        after = ps.where('platform.example', 'zh', 'one')
+        self.assertEqual(ps.status()[0]['sync_visuals'], shown)
+        self.assertEqual([row.get('after_text') for row in after['sync_visuals']], ['這張卡最後一列', '最新一版'])
+        self.assertEqual((after['name'], after['read']), ('使用者取的名稱', entry['read']))
+        self.assertLess(os.path.getsize(profile_registry.path()), 5000)
+
+        for n in range(4, 8):     # 之後每同步一次也不再累加
+            sync_records.remember_version('platform.example', 'zh', 'one', f'r{n}', 'target', {'甲': '長' * 100})
+            sync_records.remember_visuals('platform.example', 'zh', 'one', [{'evidence': f'r{n}', 'item': '作品'}])
+        after = ps.where('platform.example', 'zh', 'one')
+        self.assertEqual([row['evidence'] for row in after['sync_visuals']], ['r2', 'r7'])
+        self.assertEqual([row['round_id'] for row in after['sync_versions']], ['r7'])
 
     def test_a_check_left_by_the_old_review_does_not_count_as_synced(self):
         # 舊考題(02233a0):舊版逐字比、agent 判讀留下的核對紀錄不算同步過;只有同步存檔成功記下的那一筆算

@@ -14,7 +14,7 @@ END = ('', 'done', 'nothing', 'failed', 'incomplete', 'died', 'stopped')
 BROWSER_JOBS = ('apply', 'replies', 'sync')
 
 
-_CURRENT = []   # 這個行程這一輪寫的進度檔:等 agent 時照它扣掉暫停的時間(agent_run.wait_done)
+_CURRENT: list = []   # 這個行程這一輪寫的進度檔:等 agent 時照它扣掉暫停的時間(agent_run.wait_done)
 
 
 def write(path, d):
@@ -60,6 +60,28 @@ def read(path, names):
     st['paused'] = st['running'] and os.path.exists(path + '.paused')
     st['finishing'] = st['running'] and finishing(path)
     return st
+
+
+def cards(urls):
+    """進度檔寫這一輪點名做哪幾張:只有一張寫 url,好幾張多寫 urls,整批(沒點名)url 是空的。"""
+    return {'url': '', 'urls': list(urls)} if len(urls) > 1 else {'url': urls[0] if urls else ''}
+
+
+def named(st):
+    """那一輪點名的卡(cards 寫的);整批跑的不知道是哪幾張,回空的。"""
+    return set(st.get('urls') or [st.get('url')]) - {'', None}
+
+
+def whole_round(st):
+    """最近一次整輪的結果:單查一張的那一份帶著它(round),每天那一輪要不要再試只看它(#391)。"""
+    if st.get('url'):
+        return st.get('round') or {}
+    return {k: st[k] for k in ('phase', 't0', 'finished_at') if st.get(k)}
+
+
+def one_card(st, url):
+    """單查一張寫進度時多帶的兩格:哪一張、最近一次整輪的結果(st 是寫之前的那一份)。整輪的不帶。"""
+    return {'url': url, 'round': whole_round(st)} if url else {}
 
 
 def finishing(path):

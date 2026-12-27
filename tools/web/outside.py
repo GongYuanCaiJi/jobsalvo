@@ -13,7 +13,7 @@ from typing import Protocol
 
 
 
-class Browser(Protocol):
+class Browser(Protocol):      # pragma: no mutate block
     def raw_tabs(self) -> list[dict]:
         """工作區每一個分頁讀頁那一側回的一列(chrome_door.workspace_pages 的格式)。"""
 
@@ -38,8 +38,9 @@ class Browser(Protocol):
     def fill_form(self, tab: str, items: list[dict]) -> list[dict]:
         """程式替 agent 填這幾格:[{backend, how, value}] → 每格 {backend, ok}。"""
 
-    def run_agent(self, prompt: str, *, directories, timeout: int, resume=None, agent_id=None):
-        """跑一輪 agent,交件單寫在 directories[0]/handoff.json;回 status、session、why、agent_id。"""
+    def run_agent(self, prompt: str, *, directories, timeout: int, resume=None, agent_id=None, once=False):
+        """跑一輪 agent,交件單寫在 directories[0]/handoff.json;回 status、session、why、agent_id。
+        once:開起來過就不派第二次,中途斷掉不算沒啟動(agent_run.run)。"""
 
     def exchange_rates(self) -> dict:
         """今天的匯率:{幣別三碼: 一元新台幣換多少};拿不到回空的。"""
@@ -145,14 +146,14 @@ class Real:
             json.dump({'day': today, 'rates': body['rates']}, target)
         return body['rates']
 
-    def run_agent(self, prompt, *, directories, timeout, resume=None, agent_id=None):
+    def run_agent(self, prompt, *, directories, timeout, resume=None, agent_id=None, once=False):
         import agent_run
         log = os.path.join(directories[0], 'agent.log')
         # 每一輪從空資料夾開始:看不到程式原始碼、AGENTS.md / CLAUDE.md 和別的 agent 留下的檔(#831);
         # 要用的檔都給完整路徑。接續同一個 session 也開新的空資料夾,claude --resume 不認資料夾。
         result = agent_run.run(prompt, log, timeout=timeout, chrome=self.door is not None,
                                browser_required=self.door is not None, resume=resume, agent_id=agent_id,
-                               output_last_message=os.path.join(directories[0], 'handoff.json'), website_task=True)
+                               output_last_message=os.path.join(directories[0], 'handoff.json'), website_task=True, once=once)
         message = getattr(result, 'message', None)
         why = message() if callable(message) else getattr(result, 'reason', None) or getattr(result, 'returncode', '')
         return SimpleNamespace(status=getattr(result, 'status', ''), session=agent_run.session_id(log),

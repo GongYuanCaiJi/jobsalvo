@@ -66,9 +66,9 @@ class Walks(unittest.TestCase):
                         w.was_sent.discard(v)           # 沒送成、退回、再投一次(或剛標錯按了復原):這一次重新算
                 # 停著的頁到上限:自動流程不填新的(已經停著的那張重填不算新的)
                 held = w.held()
-                pick = w.auto_pick()
-                if len(held) >= dw.CAP and pick and pick not in held:
-                    self.fail_walk(w, i, f'停著的頁 {len(held)} 張已到上限,自動流程還要填 {pick}')
+                new = [u for u in w.auto_pick() if u not in held]
+                if new and len(held) + len(new) > dw.CAP:
+                    self.fail_walk(w, i, f'停著的頁 {len(held)} 張、上限 {dw.CAP} 張,自動流程還要填 {new}')
                 # 隔了幾步才按的復原:別處動過的欄不放回,上面的不變量照樣要成立(馬上復原的另一條驗回到原樣)
                 if name == '復原' and result is not None:
                     undone += 1

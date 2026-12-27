@@ -254,7 +254,7 @@ class FakeBrowser:
         self.filled.append((tab_id, [dict(item) for item in items]))
         return [{'backend': item.get('backend'), 'ok': True} for item in items]
 
-    def run_agent(self, prompt, *, directories, timeout, resume=None, agent_id=None):
+    def run_agent(self, prompt, *, directories, timeout, resume=None, agent_id=None, once=False):
         import evidence
         script = self.scripts.pop(0) if self.scripts else Script(end=I.UNAVAILABLE)
         self.prompts.append(denoise(prompt))

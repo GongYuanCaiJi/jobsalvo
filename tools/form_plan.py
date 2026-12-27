@@ -32,8 +32,20 @@ BILINGUAL = re.compile(r'\s*[/／]\s*')
 CHOICE = apply_tab.CHOICE
 
 
-def known_answers(fb, url):
-    """題目 → 答案:{'src': 'bank', 'k'} 或 {'src': 'rz', 'v'}。這張卡以前記的先,再來別張,最後答案庫的題目。"""
+def other_resume(data, fb, url, version):
+    """有填過的表單、但不是寄這一份履歷(version)的別張卡;已寄出的看寄出的那一份,看不出是哪一份的也算。"""
+    import ship
+    jobs = {j.get('id'): j for j in data.get('jobs') or []}
+
+    def sends(u, m):
+        return (str(m.get('sent_v') or '').partition('-')[2]
+                or (ship.resolve(jobs[u], fb)[0] if u in jobs else ''))
+    return {u for u, m in fb.items() if isinstance(m, dict) and u != url and m.get('form') and sends(u, m) != version}
+
+
+def known_answers(fb, url, others=()):
+    """題目 → 答案:{'src': 'bank', 'k'} 或 {'src': 'rz', 'v'}。這張卡以前記的先,再來別張,最後常用答案的題目。
+    others:寄別份履歷的卡(other_resume),它們直接取自履歷的值(rz)不沿用。"""
     out = {}
 
     def add(q, ans):
@@ -44,7 +56,7 @@ def known_answers(fb, url):
         for x in ((fb.get(u) or {}).get('form') or {}).get('f') or [] if isinstance(fb.get(u), dict) else []:
             if x.get('src') == 'bank' and x.get('k'):
                 add(x.get('q'), {'src': 'bank', 'k': x['k']})
-            elif x.get('src') == 'rz' and str(x.get('v') or '').strip():
+            elif x.get('src') == 'rz' and u not in others and str(x.get('v') or '').strip():
                 add(x.get('q'), {'src': 'rz', 'v': str(x['v'])})
     for e in fb.get('__ans__') or []:
         if e.get('k'):
@@ -81,9 +93,10 @@ def _shown(ans, bank):
     return ' | '.join(f'{lang}: {text}' for lang, text in (_versions(ans, bank) or {}).items())
 
 
-def build(page, fb, url, lang):
-    """回空白欄位、頁面既有值、需 agent 處理的欄位和附件。lang:agent 判斷這一頁表單的語言('zh'、'en')。"""
-    known = known_answers(fb, url)
+def build(page, fb, url, lang, version=None, others=()):
+    """回空白欄位、頁面既有值、需 agent 處理的欄位和附件。lang:agent 判斷這一頁表單的語言('zh'、'en');
+    version:這張要寄的那一份履歷,照別份履歷寫的答案不直接填(#441);others:見 known_answers。"""
+    known = known_answers(fb, url, others)
     bank = {e.get('k'): e for e in fb.get('__ans__') or []}
     fields = page.get('fields') or []
     out = {'fill': [], 'observed': [], 'ask': [], 'files': []}
@@ -107,7 +120,7 @@ def build(page, fb, url, lang):
                                    why='瀏覽器沒給這一格題目名稱;題目是哪一句由你看頁面判斷'))
             continue
         if not hit:
-            out['ask'].append(dict(where, why='答案庫和以前的表單都沒有一字不差的這一題'))
+            out['ask'].append(dict(where, why='常用答案和以前的表單都沒有一字不差的這一題'))
             continue
         q, ans = hit
         if first.get('type') in CHOICE:
@@ -123,12 +136,15 @@ def build(page, fb, url, lang):
             out['ask'].append(dict(where, why='這一格頁上鎖住(停用),程式不填'))
             continue
         if _versions(ans, bank) is None:
-            out['ask'].append(dict(where, why='答案庫這一條還在等確認或要重翻'))
+            out['ask'].append(dict(where, why='常用答案這一條還在等確認或要重翻'))
+            continue
+        if fr.other_version(bank.get(ans.get('k')) or {}, version):
+            out['ask'].append(dict(where, value=_shown(ans, bank), why='常用答案這一條是' + fr.OTHER_VERSION))
             continue
         value = _value(ans, bank, lang)
         if value is None:
             out['ask'].append(dict(where, value=_shown(ans, bank),
-                                   why='答案庫這一條有兩種文字,這一頁用哪一種由你判斷(--lang zh 或 --lang en)'))
+                                   why='常用答案這一條有兩種文字,這一頁用哪一種由你判斷(--lang zh 或 --lang en)'))
             continue
         out['fill'].append(dict(where, value=value, **ans))
     return out
@@ -166,7 +182,7 @@ def render(plan, check):
         near = f';這一格前面的字:「{x["near"]}」' if x.get('near') else ''
         title = f'題目「{x["q"]}」' if x['q'] else '沒有題目名稱'
         L.append(f'- 你處理 | 格 {x["id"]} {title}(格子:{x["field"]},{x["type"]}):{x["why"]}{near}{opts}{now}'
-                 + (f';答案庫原文:{x["value"]}' if x.get('value') else ''))
+                 + (f';常用答案原文:{x["value"]}' if x.get('value') else ''))
     if any(not x['q'] for x in plan['ask']):
         L.append('沒有題目名稱的格子:你看頁面判斷題目,用 --set \'[{"id":"#格子編號","q":"頁上的題目原文","value":"值"}]\';'
                  'q 要一字不差在頁上,不寫 value 就用記過的同一題答案')
@@ -183,14 +199,14 @@ def how(x):
             else 'combo' if x['type'] == 'combobox' else 'text')
 
 
-def chosen(plan, picks, page, fb, url, lang):
+def chosen(plan, picks, page, fb, url, lang, others=()):
     """agent 判斷好的答案([{q 或 id, value}])→ 按題目或格子編號與實際選項原文定位格子。
     沒有題目名稱的格子由 agent 給格子編號(id)和頁上的題目原文(q):q 要一字不差出現在頁上才算(ADR-0011),
     沒寫值就用以前同一題(一字不差)記過的答案。"""
     asks = {x['id']: x for x in plan['ask']}
     asks.update({x['q']: x for x in plan['ask'] if x['q']})
     lines = [str(line) for line in page.get('lines') or []]
-    known = known_answers(fb, url)
+    known = known_answers(fb, url, others)
     bank = {e.get('k'): e for e in fb.get('__ans__') or []}
     out, miss = [], []
     for p in picks if isinstance(picks, list) else []:
@@ -224,11 +240,12 @@ def main(argv=None, browser=None):
     ap.add_argument('--check', action='store_true', help='填完再跑:只印仍空白且有可用答案的欄位')
     ap.add_argument('--fill', action='store_true', help='程式把配好的格子自己填好,再印出還沒對上的和要你判斷的')
     ap.add_argument('--lang', choices=('zh', 'en'),
-                    help='這一頁表單用哪一種文字(你看頁面判斷):答案庫有兩種文字的答案,zh 填中文那一份,en 填英文那一份')
+                    help='這一頁表單用哪一種文字(你看頁面判斷):常用答案有兩種文字的答案,zh 填中文那一份,en 填英文那一份')
     ap.add_argument('--set', help='你判斷好的答案交給程式填:JSON [{"q":"題目","value":"值(選項類寫選項的字)"}];'
                                   '沒有題目名稱的格子寫 {"id":"#格子編號","q":"頁上的題目原文","value":"值(不寫就用記過的答案)"}')
     ap.add_argument('--board', help='看板檔(預設照設定)')
     a = ap.parse_args(argv)
+    import ship
     from web import seen
     from web.outside import Real
     doc = bd.load(a.board or bd.target())
@@ -239,11 +256,14 @@ def main(argv=None, browser=None):
         sys.exit('這個 --tab 不是這張卡這一輪的工作區;寫 工作區編號:Page(例如 12:p1)')
     browser = browser or Real.for_workspace(int(space), workspace['name'])
     page = seen.form(browser, a.tab)
-    plan = build(page, fb, a.url, a.lang)
+    job = next((j for j in doc['data'].get('jobs') or [] if j.get('id') == a.url), None)
+    version = ship.resolve(job, fb)[0] if job else None
+    others = other_resume(doc['data'], fb, a.url, version) if version else ()
+    plan = build(page, fb, a.url, a.lang, version, others)
     todo, notes = (list(plan['fill']) if a.fill else []), []
     if a.set:
         try:
-            picked, notes = chosen(plan, json.loads(a.set), page, fb, a.url, a.lang)
+            picked, notes = chosen(plan, json.loads(a.set), page, fb, a.url, a.lang, others)
         except ValueError:
             picked, notes = [], ['--set 不是 JSON']
         todo += picked
@@ -252,7 +272,7 @@ def main(argv=None, browser=None):
                                         for x in todo if x.get('backend')])
         notes += [f'程式填不上「{x["q"]}」:{r.get("why")}(這一格你自己用 ego 填)'
                   for x, r in zip([x for x in todo if x.get('backend')], done) if not r.get('ok')]
-        plan = build(seen.form(browser, a.tab), fb, a.url, a.lang)
+        plan = build(seen.form(browser, a.tab), fb, a.url, a.lang, version, others)
     print('\n'.join(notes + [render(plan, check=a.check)]))
 
 

@@ -10,7 +10,7 @@ CONSTANTS
   SendAfter,     \* board_server.SEND_AFTER
   SendRetry,     \* board_server.SEND_RETRY
   MaxRounds,     \* 最多按幾次確認(模型的界)
-  SettleEvent,   \* apply_run.settle 把「正在送出、那一輪卻不在跑」的卡送哪個事件
+  SettleEvent,   \* delivery_core.settle 把「正在送出、那一輪卻不在跑」的卡送哪個事件
   ApprovalOK     \* form_record.approval_problem 放行的狀態(它第一段只看狀態)
 
 Rounds == 1..MaxRounds
@@ -25,7 +25,7 @@ VARIABLES
   pageR,      \* 頁上最近一次確認的編號(取消後還留著:頁面還是那一頁)
   slips,      \* 取消確認後留在看板的復原單:每一張放回一份 approve
   timers,     \* board_server.QUEUED 的計時器:{[at, left(還差幾秒), r]}
-  run,        \* 這張卡「幫你填表・送出」那一輪(apply_run 子行程)
+  run,        \* 這張卡「幫你填表・送出」那一輪(fill.py 子行程)
   other,      \* 別的工作正在用 agent 的瀏覽器(另一張卡的填表、查應徵進度、全部同步)
   rounds,     \* 按過幾次確認
   sec,        \* 第 r 次確認是哪一秒按的(只比相等)
@@ -152,7 +152,7 @@ YouPressSend ==
   /\ run' = [phase |-> "launched", kind |-> "manual", r |-> approve.r]
   /\ UNCHANGED <<ds, approve, pageR, slips, timers, other, clock, cancelled, clicked, lastSend>>
 
-(* apply_run._run_one 送出那一輪:讀頁比對(慢,不拿鎖)之後,bd.set_fb 裡 form_record.start_submit
+(* fill.run 送出那一輪:派 agent 之前,bd.set_fb 裡 form_record.start_submit
    在同一把鎖內重跑 approval_problem、比對派這一輪出來的那次確認的編號(#739),都過了才送 submit_start。 *)
 StartSubmit ==
   /\ run.phase = "launched"
@@ -167,7 +167,7 @@ StartSubmit ==
           /\ UNCHANGED <<ds, approve, cancelled, clicked, lastSend>>
   /\ UNCHANGED <<pageR, slips, timers, other, clock>>
 
-(* 送出前讀頁發現頁面變了(_page_changed → check_failed),或子行程在送 submit_start 之前就死了。 *)
+(* 子行程在送 submit_start 之前就死了;check_failed 那一支現在沒有人送,留著只會多找到路徑。 *)
 LaunchFails ==
   /\ run.phase = "launched"
   /\ run' = Idle
@@ -192,7 +192,7 @@ AgentKilled ==
   /\ run' = Idle
   /\ UNCHANGED <<ds, approve, pageR, slips, timers, other, clock, cancelled, clicked, lastSend>>
 
-(* apply_run.settle(伺服器啟動、自動流程每一輪):正在送出、那一輪卻不在跑。
+(* delivery_core.settle(伺服器啟動、自動流程每一輪):正在送出、那一輪卻不在跑。
    它不知道 agent 停下來之前按了送出沒,所以不管送哪個事件,「可能按過」都還在。 *)
 Settle ==
   /\ ds = "sending" /\ run.phase = "idle"

@@ -1,4 +1,5 @@
 import contextlib
+import io
 import json
 import os
 import socket
@@ -59,6 +60,7 @@ class PageFetchRoutes(unittest.TestCase):
         HTML, TEXT = 'text/html; charset=utf-8', 'text/plain; charset=utf-8'
         routes = {   # 路徑 → (狀態碼, 內容類型, 內容);內容類型 None = 只回狀態碼
             '/blocked': (403, None, b''),
+            '/refused-with-words': (403, TEXT, b'Automated tools are not allowed here'),
             '/gone404': (404, None, b''),
             '/gone410': (410, None, b''),
             '/title-only': (200, HTML, b'<html><head><title>JobSite Remote Hiring</title></head>'
@@ -125,6 +127,19 @@ class PageFetchRoutes(unittest.TestCase):
         self.assertEqual(result.via, 'reader')
         self.assertIn('active role handles expired credentials', result.text)
         self.assertEqual(self.requests, ['/blocked', '/reader/http://127.0.0.1:%d/blocked' % self.server.server_port])
+
+    def test_agent_sees_what_happened_on_every_route_not_just_that_it_was_read(self):
+        # #830:直接抓 403、閱讀代理拿到擋人頁,印出來只寫 read,agent 以為讀到了職缺
+        import page_fetch as command
+        import web.fetch as page_fetch
+
+        for path, route in (('/blocked', '讀法:direct: RuntimeError: HTTP 403 → reader: 讀到'),
+                            ('/refused-with-words', '讀法:direct: 讀到,HTTP 403')):
+            out = io.StringIO()
+            with patch.object(page_fetch, 'READER_ROOT', self.base + '/reader'), \
+                 patch.object(page_fetch, 'RETRY_WAIT', 0), contextlib.redirect_stdout(out):
+                self.assertEqual(command.main([self.base + path]), 0)
+            self.assertIn(route, out.getvalue().splitlines(), path)
 
     def test_page_with_only_its_title_falls_back_to_reader(self):
         import web.fetch as page_fetch

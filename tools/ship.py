@@ -82,10 +82,11 @@ def pick(j, fb):
             'pinned': bool(pinned), 'sent': False}
 
 
-def record_sent(fb, url, j=None, version=None):
+def record_sent(fb, url, j=None, version=None, attached=None):
     """標成已投出時記下實際寄出的是哪一份(sent_v = <語言>-<履歷 ID>),連同實際附上的附件 id(sent_att)。只有這裡寫這兩欄;記過就不改。
     version:幫你填表送出前就記下的那一份(送出那幾分鐘他可能換了履歷);沒給就看這張的要寄的檔案(ship.json),
-    都沒有才照現在挑的。挑不出來就不記(統計表算「不明」)。"""
+    都沒有才照現在挑的。挑不出來就不記(統計表算「不明」)。
+    attached:有憑據的附件 id;沒給就照這張現在會附的。"""
     m = fb.get(url)
     if not isinstance(m, dict) or m.get('sent_v'):
         return None
@@ -100,8 +101,8 @@ def record_sent(fb, url, j=None, version=None):
         m['sent_v'] = version
         lang, _, resume_id = version.partition('-')
         # 實際附上的附件跟履歷版本一起凍結(同一個寫入點)
-        m['sent_att'] = [str(a.get('id') or '') for a in attachments_for(fb, url, resume_id)
-                         if (a.get('files') or {}).get(lang)]
+        m['sent_att'] = attached if attached is not None else [
+            str(a.get('id') or '') for a in attachments_for(fb, url, resume_id) if (a.get('files') or {}).get(lang)]
     return version
 
 
@@ -357,6 +358,18 @@ def info(url, root=None):
     return read_info(folder(url, root=root))
 
 
+def upload_files(j, fb):
+    """填表上傳用的檔:([(檔名, 路徑)] 個別檔, (檔名, 路徑) 合併版)。檔名和檔都照「要寄的檔案」裡建好的那一套,
+    網站上顯示的才是送出檔名;夾子還沒建好的照設定列個別檔、沒有合併版。"""
+    d = folder(j['id'], name=card_title.name(j), migrate=False)
+    s = read_info(d)
+    built = [(n, os.path.join(d, n)) for n in s.get('files') or []]
+    if not built or not all(os.path.isfile(path) for _name, path in built):
+        return [(str(x.get('send_name') or x.get('name')), x.get('effective_path') or '') for x in documents(j, fb)], None
+    merged = (s['merged'], os.path.join(d, s['merged'])) if s.get('merged') else None
+    return built, merged if merged and os.path.isfile(merged[1]) else None
+
+
 def read_info(directory):
     if not directory:
         return {}
@@ -494,7 +507,7 @@ def _write_merged(directory, info, store=None):
         except Exception as e:  # noqa: BLE001 — 合併失敗的原因照實寫進這張卡的問題清單(卡被擋、看板顯示)
             with contextlib.suppress(OSError):   # 暫存檔本來就可能還沒生出來
                 os.remove(temporary)
-            problems = [f'可投遞夾合併 PDF 失敗:{e}']
+            problems = [f'要寄的檔案合併 PDF 失敗:{e}']
     _write_package_info(directory, info)
     return problems
 def build_default(j, fb):
@@ -698,8 +711,8 @@ def _sync_report(url, message, board):
         # 設定裡一份履歷都還沒有:設定頁「開始前」清單第一項就是它,不要每張卡各報一次同一件事
         return None
     if message:
-        return agent_report.report('可投遞夾建置', '可投遞夾本輪建置失敗', need=message, job=url, live=board)
-    return agent_report.resolve(url, '可投遞夾重新建置並驗收通過', live=board, src='可投遞夾建置')
+        return agent_report.report(agent_report.FROM_SHIP, '要寄的檔案這一輪沒做成', need=message, job=url, live=board)
+    return agent_report.resolve(url, '要寄的檔案重做好了,驗收通過', live=board, src=agent_report.FROM_SHIP)
 
 
 def chosen_not_built(j, fb):
@@ -711,27 +724,27 @@ def chosen_not_built(j, fb):
         return None
     resume_id, lang = resolve(j, fb)
     if (s.get('variant'), s.get('lang')) != (resume_id, lang):
-        return (f'看板選的是履歷「{cf.resume_name(resume_id)}」/{lang},可投遞夾裡是 '
+        return (f'看板選的是履歷「{cf.resume_name(resume_id)}」/{lang},要寄的檔案裡是 '
                 f'履歷「{cf.resume_name(s.get("variant"))}」/{s.get("lang")}')
     if isinstance(s.get('sources'), dict) and set(s['sources']) != {x['id'] for x in source_items(j, fb)}:
-        return '這張要寄的檔(哪幾份)變了,可投遞夾還是之前那一套'
+        return '這張要寄的檔(哪幾份)變了,要寄的檔案還是之前那一套'
     return None
 
 
 def _package_problems(j, fb, migrate=True):
     d = folder(j['id'], name=card_title.name(j), migrate=migrate)
     if not d:
-        return ['可投遞夾還沒建']
+        return ['要寄的檔案還沒做好']
     s = read_info(d)
     if not s.get('files'):
-        return ['可投遞夾裡沒有 ship.json 或沒有檔案']
+        return ['要寄的檔案資料夾裡沒有 ship.json 或沒有檔案']
     bad = [x for x in [chosen_not_built(j, fb)] if x]
     for n in s['files']:
         if not os.path.isfile(os.path.join(d, n)):
             bad.append(f'{n} 不見了')
     merged = s.get('merged')
     if not isinstance(merged, str) or not merged:
-        bad.append('可投遞夾裡沒有合併版')
+        bad.append('要寄的檔案裡沒有合併版')
     elif merged in s['files']:
         bad.append('合併版不能列為個別上傳檔')
     elif not os.path.isfile(os.path.join(d, merged)):
@@ -747,9 +760,9 @@ def check(j, fb, migrate=True):
         return [waiting]
     state = _build_states().get(j['id'])
     if state is None:
-        return ['可投遞夾尚未由本模組建置驗收']
+        return ['要寄的檔案還沒做好、還沒驗收']
     if not state.get('ok'):
-        return [state.get('message') or '可投遞夾本輪建置失敗']
+        return [state.get('message') or '要寄的檔案這一輪沒做成']
     return _package_problems(j, fb, migrate=migrate)
 
 
@@ -778,14 +791,12 @@ def _finish_build(j, message, board):
 
 
 def _busy(fb):
-    """agent 正在用可投遞夾的卡:正在填或改、正在送出,和幫你填表那一輪正在跑的那一張(送出前的附件核對時還是你已確認)。"""
+    """agent 正在用「要寄的檔案」的卡:正在填或改、正在送出,和幫你填表那一輪點名的那幾張(送出前的附件核對時還是你已確認)。"""
     import delivery_core as ds
     import jobrun
     out = {u for u, m in fb.items() if isinstance(m, dict) and ds.state(m) in ds.WORKING}
     st = jobrun.read(os.path.join(os.environ.get('APPLY_TMP') or cf.TMP, 'apply_status.json'), ('fill.py', 'job_fake.py'))
-    if st.get('running') and st.get('url'):
-        out.add(st['url'])
-    return out
+    return out | jobrun.named(st) if st.get('running') else out
 
 
 def reconcile_packages(man, force, check_only, board, timings=False):
@@ -820,14 +831,14 @@ def reconcile_packages(man, force, check_only, board, timings=False):
             continue
         did = True
         if check_only:
-            print(f'  可投遞夾過時:{card_title.name(j)[:40]}')
+            print(f'  要寄的檔案過時:{card_title.name(j)[:40]}')
             continue
-        _set_build_state(j['id'], False, '可投遞夾本輪建置尚未完成')
+        _set_build_state(j['id'], False, '要寄的檔案這一輪還沒做完')
         started = time.perf_counter()
         try:
             directory, problems = build_default(j, fb)
         except Exception as e:  # noqa: BLE001 — 一張卡建不成照實寫進它的問題清單,不擋其他卡
-            directory, problems = None, [f'可投遞夾建置失敗:{e}']
+            directory, problems = None, [f'要寄的檔案沒做成:{e}']
         elapsed['建置'] += time.perf_counter() - started
         started = time.perf_counter()
         if not problems and directory:
@@ -848,7 +859,7 @@ def reconcile_packages(man, force, check_only, board, timings=False):
             print(f'  ⚠ {failed[-1]}')
         elif directory:
             man[key] = wanted
-            print(f'  ✓ 可投遞夾:{os.path.basename(directory)}')
+            print(f'  ✓ 要寄的檔案:{os.path.basename(directory)}')
     if timings:
         print('  計時:套件 ' + '、'.join(f'{name} {seconds:.1f}s' for name, seconds in elapsed.items()))
     return did, failed

@@ -144,7 +144,7 @@ def run(a):
     started = time.perf_counter()
     shell = stage_shell(man, a.force, a.check, live)
     timings['外殼'] = time.perf_counter() - started
-    print('· 可投遞夾', flush=True)
+    print('· 要寄的檔案', flush=True)
     started = time.perf_counter()
     pkg, package_failures = ship.reconcile_packages(man, a.force, a.check, live, timings=show_timings)
     timings['套件'] = time.perf_counter() - started
@@ -181,11 +181,11 @@ def run(a):
         ship.share_files()
     cleaned, unknown = ship.clean_orphans(a.check, live)
     if cleaned:
-        print(f'  {"會清" if a.check else "已清"} {len(cleaned)} 個過期可投遞夾(卡片已離開準備/投遞階段,可隨時重生):')
+        print(f'  {"會清" if a.check else "已清"} {len(cleaned)} 份過期的要寄的檔案(卡片已離開準備/投遞階段,可隨時重生):')
         for d in cleaned:
             print(f'      {d}')
     if unknown:
-        print(f'  ⓘ {len(unknown)} 個可投遞夾對不到看板上的卡(來歷不明,不敢自動刪,你看一下):')
+        print(f'  ⓘ {len(unknown)} 份要寄的檔案對不到看板上的卡(來歷不明,不敢自動刪,你看一下):')
         for d in unknown:
             print(f'      {d}')
     from board_status import ISSUES_FOUND

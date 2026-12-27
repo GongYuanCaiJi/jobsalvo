@@ -261,6 +261,27 @@ class Customization(unittest.TestCase):
         self.assertIn('sandbox unavailable', entry['error'])
         self.assertEqual(ship.customization_problem(self._job(), self._fb()), '')
 
+    def test_a_customization_cut_off_by_a_restart_is_settled_by_the_next_check(self):
+        """客製途中行程被殺或重開機:那一輪不在跑了,自動流程下一次看就收掉,不再顯示正在客製、不再擋送出,原因寫在卡上並回報;
+        還在跑的不動,他按停止的不回報(#895)。"""
+        import autopilot
+
+        def killed(*_args, **_kwargs):
+            raise KeyboardInterrupt
+        for phase, running, want in (('agent', True, ('working', '', 0)), ('died', False, ('failed', '客製沒跑完(程序中斷)', 1)),
+                                     ('stopped', False, ('failed', '客製沒跑完(你按了停止)', 1))):
+            with mock.patch.object(sa, 'pdf_pages', side_effect=self._pages), self.assertRaises(KeyboardInterrupt):
+                customize.run_customization(self.board, self.url, ['resume:general:zh'],
+                                            sp=os.path.join(self.tmp, 'runs'), launcher=killed, waiter=self._waiter)
+            status = {'phase': phase, 'running': running}
+            autopilot.Pilot(self.board, lambda *_a: (409, {}), lambda kind, status=status: status if kind == 'customize' else {},
+                            lambda: {'built': 0, 'tried': 0, 'running': False}, lambda: False).step()
+            fb = self._fb()
+            entry = fb[self.url]['custom_docs']['resume:general:zh']
+            self.assertEqual((entry['status'], entry.get('error', ''),
+                              sum(r['from'] == '客製流程' for r in agent_report.open_items(fb))), want, phase)
+            self.assertEqual(bool(ship.customization_problem(self._job(), fb)), running, phase)
+
     def test_rejected_feedback_is_included_in_the_next_agent_prompt(self):
         self._run(['resume:general:zh'])
         self.assertEqual(customize.reject(self.url, 'resume:general:zh', '把技能年資放回摘要', board=self.board), (True, ''))

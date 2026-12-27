@@ -10,6 +10,7 @@
 - `B4` 清單上方「移除 N 張可能已關的」`button[data-riskrm="1"]`（勾選清單 `input[data-bulkx="risk"]`），以及「已移除」頁每個移除日期一顆的整批放回 `button[data-rmback="<YYYY-MM-DD>"]`。
 - `B5` 「一張一張看」`button[data-rvstart="1"]`：`←`／`→` 換卡，`1`–`4` 依序是不喜歡、普通、差一點、喜歡，`P` 送去準備履歷，`Esc` 離開。
 - `B6` 篩選列的「已封鎖 N 家」`button[data-blocklist="1"]` 打開封鎖清單，每家一個收合的公司列 `details.blkgrp`，點開才看到「解除封鎖」`[data-unblock]`。
+- `B7` 「更多條件」`[data-moref]`（月薪、經驗、學歷、地區、上班方式、聘用型態，看板上有那種資料才出現）、選單裡自己填 `form.ctlown`、「查不到的也留著」`[data-funk]`，以及「存成常用條件」`[data-fsave]`、套用 `[data-ctl="saved"]`、刪除 `[data-fdel]`。
 
 ## How to get to it (user POV)
 
@@ -19,7 +20,7 @@
 
 Preconditions: `doctor.sh` 通過，副本有至少一張可表態職缺卡片，且其公司、職稱可辨識。B1 先完成分頁遍歷並回到 `none`，再展開第一個公司列選目標卡。B1 搜尋及 B2、B3a、B3b 全程使用同一張卡，其他分頁都用 `article[data-fid="<target fid>"]` 找回，不換卡。
 
-- `B1` 先逐一讀取 `#tabs button[data-tab]` 的 `data-tab` 值並點開每個分頁；點完後回到 `#tabs button[data-tab="none"]`。若 `#ftog` 的 `aria-expanded` 不是 `true` 才點 `#ftog`（收合時 `#q` 仍算顯示，只是大小 0），並清空 `#q`；再展開第一個 `summary.cohead`，依 DOM 順序選其下第一張網址不是 `example.test`（副本假卡）且包含 `.fb-b[data-s="like"]`、`.fb-b[data-s="meh"]`、`.fb-b[data-s="dislike"]`、`.fb-b[data-s="grow"]` 的 `article[data-fid]`，記下公司、職稱和 `data-fid`。在 `#q` 輸入目標卡職稱（搜尋目前不比對公司名稱欄，見 jobsalvo-dev#805），目標卡仍在清單上，再清空。依序點 `button[data-ctl="range"]`、`open`、`crowd`、`cat`、`tag`、`sort`；篩選會疊加，`range`、`open`、`crowd`、`cat`、`tag` 各選一個可用的 `#ctlmenu .ctlopt:not(.on)`，再點 `[data-clearall="1"] >> nth=0` 復原；若 `#facetf .ff` 仍顯示「篩選:<標籤>」晶片，點 `#facetf .ff b` 的 `✕` 並確認晶片消失，才選下一個。清單可能同時有兩個 `[data-clearall="1"]`；選第一個篩選列按鈕。疊到 0 筆時 `tag` 會消失、`cat` 沒有選項。`sort` 變更前記下 `#ctlmenu .ctlopt.on` 的 `data-val`，選一個不同的 `#ctlmenu .ctlopt:not(.on)` 並確認排序改變，再開 `sort` 選單點 `#ctlmenu .ctlopt[data-val="<原 data-val>"]` 還原。`tag` 沒有標籤可選時記為 `NOT VERIFIED`。完成時各入口都回到預期分頁或清單，沒有 console/UI 錯誤。完成操作後以以下程式列出過濾後的 console 錯誤：
+- `B1` 先逐一讀取 `#tabs button[data-tab]` 的 `data-tab` 值並點開每個分頁；點完後回到 `#tabs button[data-tab="none"]`。若 `#ftog` 的 `aria-expanded` 不是 `true` 才點 `#ftog`（收合時 `#q` 仍算顯示，只是大小 0），並清空 `#q`；再展開第一個 `summary.cohead`，依 DOM 順序選其下第一張網址不是 `example.test`（副本假卡）且包含 `.fb-b[data-s="like"]`、`.fb-b[data-s="meh"]`、`.fb-b[data-s="dislike"]`、`.fb-b[data-s="grow"]` 的 `article[data-fid]`，記下公司、職稱和 `data-fid`。在 `#q` 輸入目標卡的公司名稱，目標卡仍在清單上，再清空。依序點 `button[data-ctl="range"]`、`open`、`crowd`、`cat`、`tag`、`sort`；篩選會疊加，`range`、`open`、`crowd`、`cat`、`tag` 各選一個可用的 `#ctlmenu .ctlopt:not(.on)`，再點 `[data-clearall="1"] >> nth=0` 復原；若 `#facetf .ff` 仍顯示「篩選:<標籤>」晶片，點 `#facetf .ff b` 的 `✕` 並確認晶片消失，才選下一個。清單可能同時有兩個 `[data-clearall="1"]`；選第一個篩選列按鈕。疊到 0 筆時 `tag` 會消失、`cat` 沒有選項。`sort` 變更前記下 `#ctlmenu .ctlopt.on` 的 `data-val`，選一個不同的 `#ctlmenu .ctlopt:not(.on)` 並確認排序改變，再開 `sort` 選單點 `#ctlmenu .ctlopt[data-val="<原 data-val>"]` 還原。`tag` 沒有標籤可選時記為 `NOT VERIFIED`。完成時各入口都回到預期分頁或清單，沒有 console/UI 錯誤。完成操作後以以下程式列出過濾後的 console 錯誤：
 
   ```js
   const errors = (await page.events()).filter(e => e.method === 'Runtime.exceptionThrown' || (e.method === 'Runtime.consoleAPICalled' && e.params?.type === 'error'));
@@ -32,6 +33,7 @@ Preconditions: `doctor.sh` 通過，副本有至少一張可表態職缺卡片�
 - `B4` 在 `none` 展開「看是哪 N 張,可取消勾選」，只留兩個 `input[data-bulkx="risk"]` 勾選，按鈕變成「移除 2 張可能已關的」；按之前數 `/api/state` 裡 `rm` 是今天的卡（不在 `/api/state` 的卡算沒有 `rm`）；按 `button[data-riskrm="1"]`，這兩張的 `rm` 是今天日期，今天的張數剛好多 2，其他沒勾的不變。到 `rm` 頁按 `button[data-rmback="<今天>"]`（「放回 <月/日> 移除的 2 張」），兩張的 `rm` 都清掉。
 - `B5` 在 `none` 按 `button[data-rvstart="1"]`，`body.reviewing` 出現。按 `→` 換到下一張、`←` 回原卡（比對 `#app .rv-card article` 的 `data-fid`）；按 `3`，API 原卡 `s="grow"` 並自動換下一張；在提示消失前按 `.snack-undo`，`s` 清掉且畫面回到原卡。按 `Esc` 離開，`body.reviewing` 消失。
 - `B6` 按 `button[data-blocklist="1"]`，`#rzmodal.block-list` 列出已封鎖的公司 `details.blkgrp`；點開第一家的 `summary`，`[data-unblock]` 出現。只讀不按，用 `.rzm-x` 關閉。
+- `B7` 在 `all` 按 `[data-moref]`，出現的每顆 `[data-ctl]` 打開都有選項，選項右邊的張數跟套用後的清單張數一樣。分類（例如 `workplace`）勾兩項，選單不收、按鈕寫「甲、乙」。月薪選單在 `.ctlown input` 填數字按「套用」，按鈕寫「<數字> 元以上」。按 `[data-fsave]`，在 `.fsave` 視窗存檔；`GET /api/state` 的 `__filters__` 多一筆。按 `[data-clearall]`、重新整理，張數回到全部；打開 `[data-ctl="saved"]` 選剛存的那筆，張數回到存的時候。最後按它的 `[data-fdel]`，`__filters__` 回到操作前。
 
 Evidence: 看板證據存於 `$EVIDENCE/mark-job/`。依序保存操作前 `before.png`、`B1-tabs-filters.png`、`B2-reactions.png`、`B3a` 復原後 `B3a-after-undo.png`、`B3b` 放回後 `B3b-after-restore.png`、`B4` 已移除頁 `B4-rmback.png`、`B5` 讀卡畫面 `B5-review.png`；另存 `state-summary.txt` 和 `verification-notes.txt`。選不到目標卡時，保存當下畫面為 `B1-no-target.png`，在 `verification-notes.txt` 記下目前分頁、`summary.cohead` 個數、`article[data-fid]` 個數和 `body.reviewing` 是否存在，B1 其餘、B2、B3 記為 `NOT VERIFIED`。`state-summary.txt` 記公司、職稱、完整卡片 ID、入口和 `s`／移除狀態。
 

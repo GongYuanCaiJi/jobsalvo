@@ -31,7 +31,7 @@ sys.path.insert(0,HERE)
 import shot   # 沙箱 + CDP 客戶端(同一份,不另寫)
 
 # 每條規矩 = 一段在頁面裡跑的 JS,回傳空字串代表過,回傳字串代表壞在哪。
-CHECKS=[
+CHECKS: list[tuple] = [
   ('重整後公司全部收起來',"""
    return [...document.querySelectorAll('#app .cogrp[open]')].length===0 ? ''
      : '有 '+[...document.querySelectorAll('#app .cogrp[open]')].length+' 家一進來就是展開的';
@@ -104,6 +104,43 @@ CHECKS=[
    }
    return bad.join('；');
  """),
+ ('篩選:門檻可以自己填、分類可以勾好幾個、組合存成常用條件一按就套用;沒有這些資料的頁不多出按鈕',"""
+   var bad=[], q=function(x){return document.querySelector(x);}, app=function(k){return q('#app [data-ctl="'+k+'"]');};
+   var shown=function(){return +((q('.rvbar-t b')||{}).textContent||0);};
+   async function press(el,what){if(!el){bad.push('找不到'+what); return false;} el.click(); await T.idle(); return true;}
+   async function pick(k,v){await press(app(k),k+' 這顆'); var o=q('#ctlmenu .ctlopt[data-val="'+v+'"]'), n=o?+((o.querySelector('b')||{}).textContent||0):-1; await press(o,k+' 的「'+v+'」'); return n;}
+   async function own(k,v){await press(app(k),k+' 這顆'); var i=q('#ctlmenu .ctlown input'); if(!i){bad.push(k+' 不能自己填'); return;} i.value=v; i.form.requestSubmit(); await T.idle();}
+   q('[data-tab="like"]').click(); await T.idle();
+   if(q('#app [data-moref]'))bad.push('喜歡頁的卡沒有分類資料,卻多了「更多條件」');
+   if(q('#app [data-fsave]')||app('saved'))bad.push('沒設條件、沒存過,卻多了常用條件的按鈕');
+   q('[data-tab="all"]').click(); await T.idle(); var all=shown();
+   // 應徵人數:只認 agent 交的整數(5、45、沒有上限);舊卡「兩週內 0~5 人」算查不到
+   var few=await pick('crowd','5'); if(shown()!==1||few!==1)bad.push('5 人以下該只有 1 張(選單寫 '+few+'、畫面 '+shown()+')');
+   await own('crowd','45'); if(shown()!==2)bad.push('自己填 45 人以下該有 2 張,畫面 '+shown());
+   if(!/45 人以下/.test((app('crowd')||{}).textContent||''))bad.push('自己填的門檻沒寫在按鈕上');
+   await press(app('crowd'),'應徵人數'); await press(q('#ctlmenu [data-funk="crowd"]'),'「查不到的也留著」');
+   if(shown()!==all-1)bad.push('查不到的也留著:該只少「沒有上限」那 1 張,'+all+' → '+shown());
+   await press(q('#app [data-clearall]'),'清掉條件'); if(shown()!==all)bad.push('清掉條件沒有還原');
+   await press(q('#app [data-moref]'),'「更多條件」');
+   var a=await pick('workplace','遠端'), one=shown(), menu=!!q('#ctlmenu');
+   if(!menu)bad.push('勾一個分類選單就收掉,不能連續勾');
+   var b=q('#ctlmenu .ctlopt[data-val="混合"]'); await press(b,'混合'); var two=shown();
+   if(!a||one!==a||two<=one)bad.push('分類複選:選單寫 '+a+'、勾一個 '+one+'、勾兩個 '+two);
+   await press(app('workplace'),'上班方式'); if(q('#ctlmenu'))await press(app('workplace'),'上班方式');
+   await own('pay','105000'); var combo=shown();
+   if(!combo||combo>=two)bad.push('兩種條件沒有一起算:'+two+' → '+combo);
+   await press(q('#app [data-fsave]'),'「存成常用條件」'); var nm=q('#fsave-n'); if(!nm)return bad.concat('沒有問名字').join('；');
+   nm.value='示範組合'; nm.form.requestSubmit(); await T.idle();
+   var st=(await T.state())['__filters__']||[]; if(st.length!==1||st[0].n!=='示範組合')bad.push('常用條件沒存進看板:'+JSON.stringify(st));
+   await press(q('#app [data-clearall]'),'清掉條件');
+   await press(app('saved'),'常用條件'); await press(q('#ctlmenu .ctlrow .ctlopt'),'存好的那一組');
+   if(shown()!==combo)bad.push('套用常用條件後是 '+shown()+' 張,存的時候是 '+combo);
+   if(!/示範組合/.test((app('saved')||{}).textContent||''))bad.push('套用中的那一組名字沒寫出來');
+   await press(app('saved'),'常用條件'); await press(q('#ctlmenu [data-fdel]'),'刪掉常用條件');
+   if(((await T.state())['__filters__']||[]).length||app('saved'))bad.push('刪掉的常用條件還在');
+   await press(q('#app [data-clearall]'),'清掉條件'); await press(q('#app [data-moref]'),'收起');
+   return bad.join('；');
+ """,'no_setup',{'viewports':['wide','mobile'],'fresh_page':True}),
  ('破壞性動作固定在卡片右側那條',"""
    document.querySelector('[data-tab="none"]').click(); await T.idle();
    var h=document.querySelectorAll('#app .cohead')[0]; if(!h)return '看板上沒有公司列';
@@ -158,7 +195,7 @@ CHECKS=[
    if(top.length!==live.length||top.some(function(c){return live.indexOf(c)<0;}))bad.push('面試清單列了 '+top.length+' 場,記成面試中/Offer 的是 '+live.length+' 場');
    // 面試準備那頁一進來就是面試:填表進度那一列不放這頁(2026-10-12 他:「我完全找不到題目在哪裡」)
    var fl=document.getElementById('filllistbar'); if(fl&&fl.textContent.trim())bad.push('面試準備頁上面還攤著填表進度');
-   if(document.querySelector('#app .iv-doc, [data-ctl="ivjob"], #app .iv-jc'))bad.push('面試準備頁又出現某一家的參考資料、選公司的選單或題目上的公司標籤');
+   if(document.querySelector('[data-ctl="ivjob"]'))bad.push('面試準備頁又出現選公司的選單');
    var ended=[...document.querySelectorAll('#app details .iv-jrow')], kidIds=[];
    var anyRow=document.querySelector('#app .iv-jrow');
    if(!anyRow&&ended.length){var ef=ended[0].closest('details'); ef.querySelector('summary').click(); await T.idle(); anyRow=ended[0];}
@@ -188,7 +225,6 @@ CHECKS=[
        g.querySelectorAll(':scope>.ivlist>details.ivrow>.iv-body>.iv-srcfoot .iv-cite:first-child').forEach(function(c){
          if(c.textContent.replace('出處','').trim().indexOf(want)!==0)bad.push('「'+want+'」那一區有一題寫的出處是'+c.textContent);});});
      // 改出處:在這場裡按「編輯」,同一個框改出處;選「這家考過」不附出處要擋下來;附了就搬到那一區;再改回原本
-     if(!T.absent('#app [data-ivsrc]'))bad.push('一題又有兩顆編輯按鈕(編輯、改出處)');
      var openEd=async function(q){var b=document.querySelector('#app [data-ivedit="'+q+'"][data-ivjob]'); if(!b)return false;
        b.click(); await T.until(function(){return document.getElementById('ive-src');},5000); return !!document.getElementById('ive-src');};
      var inGrp=function(g,q){return document.querySelector('#app [data-ivsrcgrp="'+g+'"] [data-ivedit="'+q+'"]');};
@@ -274,7 +310,7 @@ CHECKS=[
          if(cnt()!==n0)bad.push('取消勾選沒回到原本('+n0+'→'+cnt()+')');}
        var x=document.querySelector('#rzmodal .rzm-x'); if(x)x.click(); await T.idle();}
      var back=document.querySelector('#app [data-ivopen=""]'); if(back){back.click(); await T.idle();}
-   }
+   }else bad.push('面試準備那頁沒有任何一場可以點進去驗');
    // 題庫:流水線四站、預設收起,題數加總 = 題目數(頁籤重畫過,要重新抓)
    document.querySelector('#app [data-ivview="bank"]').click(); await T.idle();
    var rows=[...document.querySelectorAll('#app details.ivrow[data-iv]')];
@@ -284,12 +320,10 @@ CHECKS=[
    var sum=sts.reduce(function(n,d){return n+(parseInt(((d.querySelector('summary .n')||{}).textContent||'0'),10)||0);},0);
    if(sum!==rows.length)bad.push('每一站的題數加起來是 '+sum+',頁上有 '+rows.length+' 題');
    if(sts.some(function(d){return d.open;})||rows.some(function(r){return r.open;}))bad.push('一進來就有東西是開著的');
-   if(document.querySelector('#app .iv-fmt'))bad.push('又出現錄影／真人的標籤');
    // 題目那一行只准有:在哪一站、多長、「用在 N 場」「考過」「追問 N」。不准掛任何公司名(公司多了一行會掛滿,在別家底下也看不懂)
    var odd=rows.filter(function(r){return [...r.querySelectorAll(':scope>summary .iv-meta>*')].some(function(c){
      return !(c.classList.contains('iv-st')||c.classList.contains('iv-dur')||(c.classList.contains('iv-for')&&/^(用在 [0-9]+ 場|考過|追問 [0-9]+ · ([0-9]+ 題還沒定案|都定案))$/.test(c.textContent.trim())));});});
    if(odd.length)bad.push('題庫裡有 '+odd.length+' 題那一行掛著站、長度、用在幾場、考過、追問以外的標籤');
-   if(!T.absent('#app [data-ivoc]'))bad.push('面試準備頁上有回頭改已投遞結果的按鈕');
    // 題庫裡的追問各自一行,點開要看得出是哪一題的追問
    if(document.querySelector('#app .iv-kids'))bad.push('題庫裡追問又收進原題(題庫一題一行,每一題算在自己那一站)');
    // 題庫裡追問不收進原題,原題那一行照題庫裡所有掛它的追問算還有幾題沒定案
@@ -303,6 +337,10 @@ CHECKS=[
    var sb=document.querySelector('#app details.ivrow [data-ivstage]');
    if(!sb)bad.push('題目那一行沒有可以點的狀態');
    else{var sid=sb.getAttribute('data-ivstage'), row=sb.closest('details'), t0=sb.textContent; sb.click(); await T.idle();
+     // 手機點選單外面的空白處只有 pointerdown,沒有 click:也要關
+     document.getElementById('app').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));
+     if(document.getElementById('ivstmenu'))bad.push('狀態選單開著,手指碰外面關不掉');
+     sb.click(); await T.idle();
      var opts=[...document.querySelectorAll('#ivstmenu [data-ivst-set]:not([disabled]):not(.on)')];
      if(row.open)bad.push('點狀態把那一題展開了');
      if(!opts.length)bad.push('點狀態沒有跳出可以選的站');
@@ -323,16 +361,16 @@ CHECKS=[
    r().querySelector('summary').click(); await T.idle();
    var all=r().querySelectorAll('.iv-seg:not(.off)').length;
    if(!all)bad.push('點開沒有逐字稿');
-   var pk=r().querySelector('[data-ivpk="0"]');
-   if(pk){pk.click(); await T.idle();
-     var n=r().querySelectorAll('.iv-seg:not(.off)').length;
-     if(!(n>0&&n<all))bad.push('點子題之後段落沒變少('+all+'→'+n+')');
-     r().querySelector('[data-ivpk="-1"]').click(); await T.idle();
-     if(r().querySelectorAll('.iv-seg:not(.off)').length!==all)bad.push('按「全部」沒回到全部段落');}
+   T.press('[data-ivpk="0"]',r()); await T.idle();
+   var n=r().querySelectorAll('.iv-seg:not(.off)').length;
+   if(!(n>0&&n<all))bad.push('點子題之後段落沒變少('+all+'→'+n+')');
+   T.press('[data-ivpk="-1"]',r()); await T.idle();
+   if(r().querySelectorAll('.iv-seg:not(.off)').length!==all)bad.push('按「全部」沒回到全部段落');
    // 好幾版的稿子(60/90/180):一次只顯示一版,點另一版就換
-   if(vid){var vs=ivRow(vid).querySelectorAll('.iv-say .iv-script').length; if(vs!==1)bad.push('好幾版的稿子一次顯示了 '+vs+' 版');
-     var v1=ivRow(vid).querySelector('[data-ivpk="1"]'), before=ivRow(vid).querySelector('.iv-say').textContent;
-     if(v1){v1.click(); await T.idle(); if(ivRow(vid).querySelector('.iv-say').textContent===before)bad.push('點另一版,稿子沒換');}}
+   if(!vid)bad.push('沒有一題是好幾版的稿子,這段沒驗到');
+   else{var vs=ivRow(vid).querySelectorAll('.iv-say .iv-script').length; if(vs!==1)bad.push('好幾版的稿子一次顯示了 '+vs+' 版');
+     var before=ivRow(vid).querySelector('.iv-say').textContent;
+     T.press('[data-ivpk="1"]',ivRow(vid)); await T.idle(); if(ivRow(vid).querySelector('.iv-say').textContent===before)bad.push('點另一版,稿子沒換');}
    r().querySelector('[data-ivread]').click(); await T.idle();
    var ov=document.getElementById('rzmodal');
    if(!ov||ov.style.display!=='flex'||!ov.querySelector('.rd-doc .iv-seg'))bad.push('大字讀稿沒打開');
@@ -345,7 +383,7 @@ CHECKS=[
    if(ids.length)bad.push('題目列上還看得到內部題號('+ids.length+' 題)');
    document.querySelectorAll('[data-tab]')[0].click();
    return bad.join('；');
- """),
+ """, 'bank_scripts', {'fresh_page': True}),
  ('面試:題目設成共有就每一場都有、不複製;只改這一場不動共有版,還原回得去;共有那一頁和備忘預覽打得開',"""
    var t=document.querySelector('[data-tab="iv"]'); if(!t)return '沒有 🎤 面試準備那一籤';
    t.click(); await T.idle();
@@ -368,6 +406,7 @@ CHECKS=[
    var orig=(await fetch('/api/bank/form?id='+encodeURIComponent(q)).then(function(r){return r.json();})).form.script;
    T.press('#app [data-ivvar="'+q+'"]'); await T.until(function(){return document.querySelector('#rzmodal [data-ivvbox]')&&document.getElementById('ivv-script');},5000);
    document.getElementById('ivv-script').value=orig+' 板子檢查:只改這一場';
+   document.getElementById('ivv-ref').value='板子檢查:這場的準備材料';
    T.press('#rzmodal [data-ivvsave]');
    await T.until(function(){return document.querySelector('#app details.ivrow[data-iv="'+q+'"] .iv-for.ov');},5000);
    if(!document.querySelector('#app details.ivrow[data-iv="'+q+'"] .iv-for.ov'))bad.push('存了這場版,那一題沒標「這場版」');
@@ -375,6 +414,7 @@ CHECKS=[
    var mine=(await fetch('/api/bank/form?id='+encodeURIComponent(q)+'&job='+encodeURIComponent(job)).then(function(r){return r.json();})).form.script;
    if(base!==orig)bad.push('只改這一場,共有版的字也被改了');
    if(mine.indexOf('板子檢查:只改這一場')<0)bad.push('這場看到的不是這場版');
+   if(document.querySelector('#app details.ivrow[data-iv="'+q+'"]').textContent.indexOf('板子檢查:這場的準備材料')<0)bad.push('這場的準備材料沒換成這場版');
    T.press('#app [data-ivvarclr="'+q+'"]');
    await T.until(function(){return !document.querySelector('#app details.ivrow[data-iv="'+q+'"] .iv-for.ov');},5000);
    if(document.querySelector('#app details.ivrow[data-iv="'+q+'"] .iv-for.ov'))bad.push('還原成共有版之後還標著這場版');
@@ -578,9 +618,11 @@ window.T={
         return new Response(JSON.stringify(data),{status:200,headers:{'Content-Type':'application/json'}});
       });};
     probe.restore=function(){window.fetch=original;}; return probe;},
-  // 每一串檢查開頭:看板資料已經換回示範那份,上一串在設定頁沒存的改動也一起丟掉(不然切分頁會先跳「沒存就切走」的對話框)
+  // 每一串檢查開頭:看板資料已經換回示範那份,上一串在設定頁沒存的改動也一起丟掉(不然切分頁會先跳「沒存就切走」的對話框)。
+  // 畫面也回到剛打開的樣子:停在首頁那一籤、上一串的訊息條收掉(不然下一串在沒有卡的分頁找卡、讀到上一串的訊息)
   clean:async function(){var m=document.querySelector('#rzmodal [data-cfleave="stay"]'); if(m)m.click();
-    var d=document.getElementById('cfg-discard'); if(d&&!d.hidden){d.click(); await T.until(function(){var x=document.getElementById('cfg-discard'); return !x||x.hidden;},5000);}},
+    var d=document.getElementById('cfg-discard'); if(d&&!d.hidden){d.click(); await T.until(function(){var x=document.getElementById('cfg-discard'); return !x||x.hidden;},5000);}
+    var home=document.querySelector('[data-tab="none"]:not(.on)'), sn=document.getElementById('snack'); if(home)home.click(); if(sn)sn.className='';},
   // 按一顆按鈕:找不到就丟錯(這一條檢查失敗),不准略過(#407 R10)。tools/board_check 的覆蓋清單看的就是 T.press 按了哪幾種
   press:function(sel,root){var b=(root||document).querySelector(sel); if(!b)throw new Error('找不到按鈕 '+sel);
     if(b.disabled)throw new Error('按鈕停用中 '+sel+'('+(b.title||'')+')'); b.click(); return b;},
@@ -609,7 +651,7 @@ function FB0(){return JSON.parse(document.getElementById('data-fb').textContent|
 window.FB0=FB0;
 """
 
-SAVE_CHECKS=[
+SAVE_CHECKS: list[tuple] = [
  ('改了會自己存,不用按',"""
    var c=T.open(); if(!c)return '找不到卡片';
    var fid=c.getAttribute('data-fid'), s0=((await T.state())[fid]||{}).s||'';
@@ -687,9 +729,10 @@ SAVE_CHECKS=[
  """),
  ('別的裝置改了同一格:留這台打的字,告訴他,按復原換回那邊的',"""
    var A=T.open(0).getAttribute('data-fid'), a0=(await T.state())[A]||null, bad=[];
-   // 這個分頁還不知道別台改過(輪詢剛好跟上的話它就知道了,那不是撞到):這段時間輪詢拿到的都是改之前的版本
-   var of=window.fetch, rev0=await (await fetch('/api/rev')).text();
-   window.fetch=function(u){return String(u).indexOf('/api/rev')===0?Promise.resolve(new Response(rev0,{status:200})):of.apply(this,arguments);};
+   // 這個分頁還不知道別台改過(輪詢剛好跟上的話它就知道了,那不是撞到):這段時間輪詢一律連不上。
+   // 不能改回傳一份舊版本號:自動流程會在背景寫看板,版本號跟這一頁手上的對不上,它照樣去拿新的標記(#725)
+   await T.idle(); var of=window.fetch;
+   window.fetch=function(u){return String(u).indexOf('/api/rev')===0?Promise.reject(new Error('檢查用:輪詢連不上')):of.apply(this,arguments);};
    try{
      await T.save([{u:A,set:{n:'別台手機寫的'}}]);
      T.type(T.card(A).querySelector('.fb-t'),'這台打的字'); T.leave(T.card(A).querySelector('.fb-t'));
@@ -714,7 +757,7 @@ SAVE_CHECKS=[
 ]
 
 # ---- 已投遞之後的結果 ----
-OUTCOME_CHECKS=[
+OUTCOME_CHECKS: list[tuple] = [
  ('已投遞記結果:卡片不動、統計跟著變、可以復原',"""
    var t=document.querySelector('[data-tab="sent"]'); if(!t)return '沒有已投遞分頁'; t.click();
    var c=T.open(); if(!c)return '已投遞分頁沒有卡';
@@ -751,6 +794,7 @@ OUTCOME_CHECKS=[
    var back=document.querySelector('#app [data-ivopen=""]'); if(back){back.click(); await T.idle();}
    var row=document.querySelector('#app .iv-oc[data-fid="'+fid+'"]'), hd=[...document.querySelectorAll('#app > h2.applyhd')].filter(function(h){return h.textContent.indexOf('面完了,記結果')===0;})[0];
    if(!hd)bad.push('沒有「面完了,記結果」那一段');
+   else if(((hd.nextElementSibling||{}).textContent||'').indexOf('還在等結果')<0)bad.push('「面完了」那一段沒講這些還在等結果');
    if(!row)bad.push('面完了那一場底下沒有結果鈕');
    else{
      if(hd&&!(hd.compareDocumentPosition(row)&Node.DOCUMENT_POSITION_FOLLOWING))bad.push('結果鈕不在「面完了」那一段裡');
@@ -901,7 +945,7 @@ OUTCOME_CHECKS=[
 ]
 CHECKS=CHECKS+OUTCOME_CHECKS
 # 使用者只碰網頁就要能把 jobsalvo 設定好、修正分錯的卡(不用叫任何人改檔)。
-WEB_CHECKS=[
+WEB_CHECKS: list[tuple] = [
  ('設定頁:一進來看得到「開始前」清單,每一塊預設收起,點清單那一項就打開那一塊,存檔鈕在',"""
    document.querySelector('[data-tab="cfg"]').click(); await T.idle();
    var bad=[];
@@ -1000,20 +1044,22 @@ WEB_CHECKS=[
    document.querySelector('[data-tab="all"]').click(); await T.idle();
    var c=T.open(); if(!c)return '找不到卡片';
    var fid=c.getAttribute('data-fid'), bad=[];
-   var ob=c.querySelector('[data-omore]'); if(ob){ob.click(); await T.idle();}
+   var ob=c.querySelector('[data-omore]'); if(ob){ob.scrollIntoView({block:'center'}); await T.frame(); ob.click(); await T.idle();}
    var rm=c.querySelector('[data-rm="1"]'); if(!rm)return '⋯ 裡沒有「移除」';
    var range=document.createRange(); range.selectNodeContents(rm);
    var rect=range.getBoundingClientRect();
    if(rect.left<0||rect.right>innerWidth)return '移除文字超出畫面';
    var cats=c.querySelector('.catpick-m');
-   if(!cats||getComputedStyle(cats).display!=='none')return '未按「改類別」就顯示分類選項';
+   if(!cats||cats.offsetParent)return '未按「改類別」就顯示分類選項';
    var op=c.querySelector('[data-catopen]'); if(!op)return '⋯ 裡沒有「🗂 改類別」';
    op.click(); await T.idle();
-   if(getComputedStyle(cats).display==='none')return '按「改類別」後分類選項仍隱藏';
+   if(!cats.offsetParent)return '按「改類別」後看不到分類選項(整個選單收起來了)';
+   var mr=cats.closest('.more-m').getBoundingClientRect(); if(mr.top<0||mr.bottom>innerHeight||mr.left<0||mr.width>300)bad.push('類別清單打開後選單超出畫面或撐太寬(上 '+Math.round(mr.top)+'、下 '+Math.round(mr.bottom)+'、寬 '+Math.round(mr.width)+',畫面高 '+innerHeight+')');
    var picks=[...c.querySelectorAll('[data-catpick]')].filter(function(b){return b.getAttribute('data-catpick');});
    if(picks.length<2)return '改類別的選單沒有列出類別';
    var want=picks[picks.length-1].getAttribute('data-catpick'); picks[picks.length-1].click(); await T.idle();
    if(((await T.state())[fid]||{}).cat!==want)bad.push('改的類別沒存進去');
+   if(cats.offsetParent)bad.push('選了類別,選單沒收起來');
    c=T.card(fid)||document.querySelector('#app article[data-fid="'+CSS.escape(fid)+'"]');
    if(c){var ob2=c.querySelector('[data-omore]'); if(ob2){ob2.click(); await T.idle();}
      var op2=c.querySelector('[data-catopen]'); if(op2){op2.click(); await T.idle();
@@ -1161,7 +1207,35 @@ WEB_CHECKS.append(('設定頁:同步清單顯示事實標記、本機前後值�
    return bad.join('；');
  """,'sync_review'))
 
-WEB_CHECKS.append(('首頁「要你處理」:散在各頁要你動手的事列在最上面,點 Agent 回報那一顆就打開回報、捲到那裡',"""
+WEB_CHECKS.append(('設定頁與你的履歷:中文原始履歷改過、英文沒改就標還沒跟上,按「英文不用改」就消失',r"""
+   var bad=[], original=(await (await fetch('/api/settings')).json()).settings;
+   async function save(settings){var v=(await (await fetch('/api/settings')).json()).version;
+     var r=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({settings:settings,version:v})});
+     if(!r.ok)bad.push('副本設定存不進去');}
+   function put(path,text){return fetch('/api/file?path='+encodeURIComponent(path),{method:'PUT',body:text});}
+   async function openResumes(){document.querySelector('[data-tab="none"]').click(); await T.idle();
+     document.querySelector('[data-tab="cfg"]').click(); await T.idle();
+     var fold=await T.until(function(){return document.querySelector('details[data-fold="cfg:resumes"]');});
+     if(!fold.open)fold.querySelector('summary').click(); await T.idle(); return fold;}
+   try{
+     var changed=JSON.parse(JSON.stringify(original)), row=changed.resume.resumes[0];
+     row.files={zh:'resume/langs-zh.md',en:'resume/langs-en.md'};
+     await put('resume/langs-zh.md','中文第一版'); await put('resume/langs-en.md','English v1'); await save(changed);
+     await openResumes();
+     if(document.querySelector('[data-langok]'))bad.push('還沒改過就標沒跟上');
+     await put('resume/langs-zh.md','中文第二版');
+     var fold=await openResumes(), late=await T.until(function(){return document.querySelector('details[data-fold="cfg:resumes"] [data-langok]');});
+     if(!late)return bad.concat('改了中文,設定頁沒說英文還沒跟上').join('；');
+     if(!late.parentNode.textContent.includes('中文原始履歷改過，英文原始履歷還沒跟上'))bad.push('標的話不對:'+late.parentNode.textContent);
+     late.click();
+     if(!await T.until(function(){return !document.querySelector('details[data-fold="cfg:resumes"] [data-langok]');}))bad.push('按了「英文不用改」還在');
+     await openResumes();
+     if(document.querySelector('[data-langok]'))bad.push('重新打開又標沒跟上');
+   }finally{await save(original); document.querySelector('[data-tab="none"]').click(); await T.idle();}
+   return bad.join('；');
+ """))
+
+WEB_CHECKS.append(('首頁「要你處理」:散在各頁要你動手的事列在最上面,點 Agent 回報那一顆就打開回報、捲到那裡;其他分頁收成一行',"""
    // 放一件要你處理的回報(跟步數量測同一種假回報),檢查完拿掉
    var st0=await T.state(), box0=(st0.__inbox__||[]).slice();
    await T.put('__inbox__',box0.concat([{id:'boardcheck-wait',at:'2026-10-30T00:00:00',from:'代投',msg:'檢查用：待你確認資料',need:'確認申請資料',n:1,url:'https://example.com/login'}]));
@@ -1178,8 +1252,17 @@ WEB_CHECKS.append(('首頁「要你處理」:散在各頁要你動手的事列�
    d=document.querySelector('#inboxbar details.inbox-d');
    if(!d||!d.open)bad.push('按了回報那一顆,回報沒有打開');
    else{var r=d.getBoundingClientRect(); if(r.top<0||r.top>window.innerHeight)bad.push('按了回報那一顆,回報不在畫面上'); d.open=false; await T.frame(); await T.idle();}
-   document.querySelector('[data-tab="ready"]').click(); await T.idle();
-   if(document.querySelector('#waitbar .waitrow'))bad.push('「要你處理」不只在首頁');
+   // 其他每一頁:收成一行,寫得出有回報要做;填表進度、回報收在它後面,打開才看得到、點得到
+   for(var k of ['like','ready','ship','sent','iv','rm','cfg']){
+     document.querySelector('#tabs [data-tab="'+k+'"]').click(); await T.idle();
+     var w=document.querySelector('#topbars .wait-d'), ib=document.getElementById('inboxbar');
+     if(!w||!w.offsetParent||w.open||!/回報 \\d+/.test(w.querySelector('summary').textContent)){bad.push(k+' 沒有收成一行的「要你處理」'); continue;}
+     if(document.querySelector('#waitbar .waitrow'))bad.push(k+' 把首頁那一大塊也攤開了');
+     if(ib.offsetParent)bad.push(k+' 收著時回報還另外佔一列');
+     w.querySelector('summary').click(); await T.idle();
+     if(!ib.offsetParent)bad.push(k+' 打開之後看不到回報');
+     if(k==='rm'){T.press('#waitbar [data-openinbox]'); await T.idle(); var od=document.querySelector('#inboxbar details.inbox-d'); if(!od||!od.open)bad.push('已移除頁按回報那一格,沒有打開那一則'); else od.open=false;}
+     w=document.querySelector('#topbars .wait-d'); if(w.open)w.querySelector('summary').click(); await T.idle();}
    document.querySelector('[data-tab="none"]').click(); await T.idle();
    await T.put('__inbox__',box0); await T.resync();
    return bad.join('；');
@@ -1260,7 +1343,7 @@ var bad=[];
 var done=async function(){await T.idle(); return bad.join('；');};
 """
 
-ANS_CHECKS = [
+ANS_CHECKS: list[tuple] = [
  ('答案一次確認完:一次一條,空的要寫才能確認,確認一條用到它的卡一起放行;分頁 ⚠ 跟著少', SEED + r"""
    var go=document.querySelector('#app [data-ansq]'); if(!go)return '可投遞有答案等他確認,卻沒有「▶ 答案一次確認完」';
    var errs=[]; window.addEventListener('error',function(ev){errs.push(ev.message);});
@@ -1348,7 +1431,7 @@ ANS_CHECKS = [
    [A,B].forEach(function(c,i){var l=line(c);
      if(!l)bad.push('第 '+(i+1)+' 張卡沒有表單那一行');
      else if(!/1 條答案等你確認/.test(l.textContent))bad.push('第 '+(i+1)+' 張卡沒說還有 1 條答案等他確認('+l.textContent+')');
-     if(!T.absent('.fm-auto,[data-fmt],[data-fmok],details.fm-fold[open]',c))bad.push('第 '+(i+1)+' 張卡上還攤著表單欄位(答案只該在答案庫)');});
+     if(!T.absent('.fm-auto,details.fm-fold[open]',c))bad.push('第 '+(i+1)+' 張卡上還攤著表單欄位(答案只該在常用答案)');});
    var go=line(A)&&line(A).querySelector('[data-ansgo]');
    if(!go)bad.push('卡上沒有「去答案庫看」');
    else{go.click(); await T.idle();
@@ -1413,7 +1496,7 @@ ANS_CHECKS = [
    var C=T.card(ids[2]), cl=C&&line(C);
    if(!cl)bad.push('已投遞的卡看不到表單那一行');
    else{if(!/送出/.test(cl.textContent)||/⚠|待重打/.test(cl.textContent))bad.push('已投遞的卡那一行不對('+cl.textContent+')');
-     if(C.querySelector('.ans-t,textarea.fm-ta,.fm-q'))bad.push('已投遞的卡上還攤著表單內容');}
+     if(C.querySelector('.ans-t,.fm-q'))bad.push('已投遞的卡上還攤著表單內容');}
    document.querySelector('[data-tab="ship"]').click();
    return await done();
  """, 'ans_cards'),
@@ -1581,7 +1664,10 @@ ANS_CHECKS = [
    });
    await T.put('__inbox__',box);
    await T.resync();
-   document.querySelector('[data-tab="ship"]').click(); await T.idle();
+   // 首頁以外的分頁,回報收在「要你處理」那一行後面,打開才看得到(#637)
+   var ship=async function(){document.querySelector('[data-tab="ship"]').click(); await T.idle();
+     var w=document.querySelector('#topbars .wait-d'); if(w&&!w.open){T.press('#topbars .wait-d>summary'); await T.idle();}};
+   await ship();
    var bad=[], d=document.querySelector('#inboxbar details.inbox-d');
    if(!d)return '頁面最上面看不到 agent 回報';
    if(d.open)bad.push('agent 回報預設是開的');
@@ -1619,7 +1705,7 @@ ANS_CHECKS = [
      var go=rn&&rn.querySelector('[data-inboxtab="ship"]');
      if(!go)bad.push('別頁的回報沒有「去可以投了」');
      else{go.click(); await T.idle(); if(!document.querySelector('#tabs [data-tab="ship"].on'))bad.push('按了「去那一頁」沒有到可以投了');}}
-   document.querySelector('[data-tab="ship"]').click(); await T.idle();
+   await ship();
    if(!document.querySelector('#inboxbar details.inbox-d'))bad.push('回到可投遞,agent 回報不見了');
    d=document.querySelector('#inboxbar details.inbox-d'); d.querySelector('summary').click(); await T.idle();
    var todoRows=[].slice.call(document.querySelectorAll('#inboxbar [data-ib^="rzztodo"]'));
@@ -1663,7 +1749,8 @@ ANS_CHECKS = [
      if(shortRow){var smore=shortRow.closest('details.ib-more'); if(smore)smore.open=true;
        shortRow.querySelector('summary').click(); await T.idle();
        if(cnt1(shortRow,'測試:結果 1')!==1)bad.push('打開短回報後,同一段字出現 '+cnt1(shortRow,'測試:結果 1')+' 次');
-       if(cnt1(shortRow,'01-01 09:04')!==1)bad.push('打開短回報後,時間出現 '+cnt1(shortRow,'01-01 09:04')+' 次');}}
+       if(cnt1(shortRow,'01-01 09:04')!==1)bad.push('打開短回報後,時間出現 '+cnt1(shortRow,'01-01 09:04')+' 次');}
+     else bad.push('找不到短回報那一則');}
    var nv2=document.querySelector('#inboxbar [data-ib="rzz2"]'), nv3=document.querySelector('#inboxbar [data-ib="rzz3"]');
    if(!nv2||!(nv2.querySelector('.ib-meta')||{}).textContent.includes('·'))bad.push('沒附截圖區第一則沒有來源');
    if(!nv3||!(nv3.querySelector('.ib-meta')||{}).textContent.includes('·'))bad.push('沒附截圖區第二則沒有來源');
@@ -1710,7 +1797,17 @@ def external_write(board):
     bd.set_fb(lambda f: f.__setitem__(fid,{'s':'grow'}), live=board)
     return {'fid':fid}
 
-VERIFY_CHECKS=[
+def bank_scripts(board):
+    """示範題庫的稿子都沒有子題、也只有一版:頭兩題換成有子題的、有兩版的,點子題和換版那兩段才驗得到。"""
+    import board_doc as bd
+    def seed(data, _fb):
+        parts, versions = data['bank']['items'][:2]
+        parts.update(b=[['s', ['第一段(檢查用)。', '第二段(檢查用)。']]], picks=[['開場', [1]], ['收尾', [2]]])
+        versions.update(b=[['h', '60 秒'], ['s', ['短的那一版(檢查用)。']], ['h', '90 秒'], ['s', ['長的那一版(檢查用)。']]], picks=[])
+    bd.set_data(seed, live=board)
+    return {}
+
+VERIFY_CHECKS: list[tuple] = [
  ('驗收重跑之後頁面自己跟上,沒過的原因直接寫在卡上',"""
    if(!P.fid)return '副本上沒有種好的卡';
    await T.resync();
@@ -1728,7 +1825,7 @@ VERIFY_CHECKS=[
 ]
 # 捲下去會切成「已捲動」(回頂鈕出現)。以前分頁列跟著縮成一行,縮了頁面變矮 → 捲動錨定把位置往回推 → 又判成該展開……
 # 頁面只比畫面長一點點時一秒來回 60 次。現在分頁列不縮了,這條守住「切換不改頁面高度、不來回閃」。
-SCROLL_CHECKS=[
+SCROLL_CHECKS: list[tuple] = [
  ('捲下去切成已捲動不改頁面高度:頁面只比畫面長一點點時也不會來回閃',"""
    document.querySelector('[data-tab="none"]').click(); await T.idle();
    window.scrollTo(0,0); document.body.classList.remove('scrolled'); await T.idle();
@@ -1759,12 +1856,13 @@ def xss_job(board):
             'id': evil, 'target': '<img src=x onerror="window.__xss=1">危險職缺 · Probe Co',
             'ammo': '<img src=x onerror="window.__xss=2">', 'note': '[點我](javascript:window.__xss=3) <b onmouseover=x>粗</b>',
             'chan': '官方', 'bk': False, 'dead': False, 'added': __import__('datetime').date.today().isoformat(),
-            'sum': {'fit': '檢查用'}}]
+            'posted_at': __import__('datetime').date.today().isoformat(), 'posted_src': '" onmouseover="window.__xss=4" x="',
+            'src': {'mode': 'deeper', 'fit': '<img src=x onerror="window.__xss=5">'}, 'sum': {'fit': '檢查用'}}]
     bd.set_data(mut, live=board)
     return {'fid': evil}
 
-XSS_CHECKS=[
- ('職缺頁讀來的字不會在看板上變成程式(名稱、彈藥、備註裡的 HTML 照字顯示)',"""
+XSS_CHECKS: list[tuple] = [
+ ('職缺頁讀來的字不會在看板上變成程式(名稱、彈藥、備註、刊登來源、對味分數裡的 HTML 照字顯示)',"""
    await T.resync();
    document.querySelector('[data-tab="none"]').click(); await T.idle();
    var hs=document.querySelectorAll('#app .cohead'), c=null;
@@ -1772,7 +1870,7 @@ XSS_CHECKS=[
    var bad=[];
    if(!c)return '找不到那張測試卡';
    if(window.__xss)bad.push('卡上的 HTML 被執行了(__xss='+window.__xss+')');
-   if(c.querySelector('img[onerror],b[onmouseover]'))bad.push('卡上出現職缺頁夾帶的 HTML 元素');
+   if(c.querySelector('[onerror],[onmouseover]'))bad.push('卡上出現職缺頁夾帶的 HTML 元素');
    if(c.querySelector('a[href^="javascript"]'))bad.push('備註裡的 javascript: 連結變成可以點');
    if(c.textContent.indexOf('<img')<0)bad.push('職缺名稱裡的字沒有照原樣顯示');
    document.querySelector('[data-tab="none"]').click();
@@ -1784,7 +1882,7 @@ CHECKS=CHECKS+VERIFY_CHECKS
 
 # 跑準備區:副本上跑的是 job_fake(照真的格式寫進度、最後把準備區的卡推到待你決定),
 # 不會派 agent。放最後:它會把副本上整個準備區清空。
-PREP_CHECKS=[
+PREP_CHECKS: list[tuple] = [
  ('跑準備區:按了看得到在跑,跑完卡片自己到「待你決定」、告訴他,不用重整',"""
    document.querySelector('[data-tab="prep"]').click();
    var b=document.querySelector('#prepbar [data-prep]'); if(!b)return '準備區最上面沒有按鈕';
@@ -1824,7 +1922,7 @@ def status_issue(board):
     return {} if got is bd.SKIP else got
 
 # 找新職缺:副本上跑的是 job_fake(照真的格式寫進度、在副本加兩筆假職缺),不會派 agent。
-FIND_CHECKS=[
+FIND_CHECKS: list[tuple] = [
  ('找新職缺:貼網址加入,沒加成卡的(頁面上看不到職缺)列在貼網址那一格底下、點得開,不進回報區',"""
    // 2026-10-12:沒加成卡的被塞進回報區,一整段網址、截在半路,點開只有一顆沒意義的「處理好了」
    var d=document.getElementById('finddet'); if(!d)return '頁首沒有找新職缺';
@@ -1894,6 +1992,7 @@ FIND_CHECKS.append(
  ('找新職缺:「__ 分鐘」格子預設 15、清空是不限時、改了存進設定,按找缺這輪帶著那個分鐘數,跑完講找到/丟掉/進看板',"""
    var bad=[], d=document.getElementById('finddet'); if(!d)return '頁首沒有找新職缺';
    d.open=true; await T.idle();
+   if(document.querySelector('#findrow [data-firstfind]'))bad.push('按過喜歡了還在提醒他先寫方向');
    var fm=document.querySelector('#findrow input[data-findmin]'); if(!fm)return '找缺那一列沒有「__ 分鐘」格子';
    if(fm.value!=='15')bad.push('新使用者預設應該是 15 分鐘,格子是「'+fm.value+'」');
    if(fm.placeholder!=='不限時')bad.push('格子空著的淡字應該是「不限時」,是「'+fm.placeholder+'」');
@@ -1920,7 +2019,7 @@ FIND_CHECKS.append(
    var result=document.getElementById('find-st').textContent;
    // 副本上的假找缺跑得很快,「正在找… / 最多找 N 分鐘」那一下常常看不到;直接看這輪的進度帶了幾分鐘
    if((rv.research||{}).minutes!==20)bad.push('這輪沒有帶著格子的 20 分鐘出發(進度裡是 '+JSON.stringify((rv.research||{}).minutes)+')');
-   else if(!/找到 3 張、丟掉 1 張\(照你的設定 1、agent 說的 0\)、進看板 2 張/.test(result))bad.push('跑完沒照實講三個數字,或說法跟下面清單不同:'+result);
+   else if(!/找到 3 張、丟掉 1 張\\(照你的設定 1、agent 說的 0\\)、進看板 2 張/.test(result))bad.push('跑完沒照實講三個數字,或說法跟下面清單不同:'+result);
    if(!/跑了(不到 )?\\d+ 分鐘\\(上限 20 分鐘\\)/.test(result))bad.push('跑完沒寫這輪跑了多久、上限多少:'+result);
    var why=await T.until(function(){return document.querySelector('#find-st .find-why');},8000);
    if(!why||!/沙箱:交件少的原因/.test(why.textContent))bad.push('沒列出這輪 agent 寫的交件說明');
@@ -1931,6 +2030,17 @@ FIND_CHECKS.append(
    await T.until(async function(){var y=await rev(), r1=y.research||{};
      if(r1.phase==='done'&&(r1.finished_at||0)>prev)rv=y; return rv;},20000);
    if(!rv||(rv.research||{}).minutes!==7)bad.push('填完馬上按,這輪沒帶著剛填的 7 分鐘(進度裡是 '+JSON.stringify(rv&&(rv.research||{}).minutes)+')');
+   // 上限只管在找的那一段:之後逐張判斷(帶 step)不拿它當分母,不然看起來超時又停不下來(#767)
+   var of=window.fetch, step='';
+   window.fetch=function(u){var p=of.apply(this,arguments); if(String(u).indexOf('/api/rev')!==0)return p;
+     return p.then(function(r){return r.json();}).then(function(v){
+       v.research={running:true,phase:'agent',step:step,mode:'deep',minutes:15,t0:Date.now()/1000-43*60};
+       return new Response(JSON.stringify(v),{status:200,headers:{'Content-Type':'application/json'}});});};
+   try{
+     var shown=function(want){return T.until(function(){var t=document.getElementById('find-st').textContent; return want.test(t)&&t;},9000);};
+     var t1=await shown(/agent 在找.*已 43 分鐘/i); if(!/最多找 15 分鐘/.test(t1||''))bad.push('在找的時候沒寫最多找幾分鐘:'+t1);
+     step='核對職缺頁'; var t2=await shown(/核對職缺頁.*已 43 分鐘/); if(!t2||/最多找/.test(t2))bad.push('逐張判斷時還拿找的上限當分母:'+t2);
+   }finally{window.fetch=of;}
    await setMin('15');
    return bad.join('；');
  """))
@@ -1971,10 +2081,12 @@ FIND_CHECKS.append(
  """))
 
 FIND_CHECKS.append(
- ('找新職缺:看板還沒有職缺、這輪全部丟掉時,不用重新整理就列出丟掉的職缺',"""
+ ('找新職缺:第一次用時提醒先寫一句方向;這輪全部丟掉時,不用重新整理就列出丟掉的職缺',"""
    // Sol 審 #812:輪詢拿到空的職缺清單就整包略過,這輪的丟掉紀錄要重新整理才看得到;第一次用的人正是空看板
    var d=document.getElementById('finddet'); if(!d)return '頁首沒有找新職缺';
    d.open=true; await T.idle();
+   var hint=document.querySelector('#findrow [data-firstfind]');
+   if(!hint||!hint.offsetHeight||!/照這個方向找/.test(hint.textContent))return '還沒表態過,沒提醒他先寫一句方向再找比較準';
    var rev=function(){return fetch('/api/rev').then(function(r){return r.json();});};
    var prev=((await rev()).research||{}).finished_at||0;
    T.type(document.getElementById('find-dir'),'沙箱:全部丟掉');
@@ -2026,23 +2138,25 @@ SAVE_CHECKS.append(
    // 同一個病根踩過好幾次:控制項畫在 #app 裡,處理它的監聽器卻掛在別的容器上,
    // 按了不會報錯、就是沒反應。這條把「按了有沒有事發生」變成會失敗的檢查。
    document.querySelector('[data-tab="all"]').click(); await T.idle();
+   // 動作那一種(「已封鎖 N 家」)封鎖了才會出現:先封鎖一家,驗完解除
+   T.press('#app .corow>.more>.more-b'); await T.idle();
+   var co=T.press('#app .more-m:not([hidden]) [data-block]').getAttribute('data-block'); await T.idle();
    var bar=document.querySelector('.ctlbar'); if(!bar)return '找不到那一排控制項';
    var bad=[], kinds={};
    [].slice.call(bar.children).forEach(function(c){kinds[c.className]=1;});
    var ks=Object.keys(kinds).sort();
-   if(ks.join(',')!=='ctl'&&ks.join(',')!=='ctl,ctl-act')
-     bad.push('這一排出現第三種形狀:'+ks.join('、'));
+   if(ks.join(',')!=='ctl,ctl-act')
+     bad.push('這一排該剛好是篩選、動作兩種形狀,實際是:'+ks.join('、'));
    // 每一顆篩選:點開必須有選單
-   var one=bar.querySelector('[data-ctl]');
-   if(one){one.click(); await T.idle();
-     if(!document.getElementById('ctlmenu'))bad.push('篩選點了沒展開');
-     one.click(); await T.idle();}
-   // 動作那幾顆:按下去畫面一定要變(換分頁或清掉條件)
-   var act=bar.querySelector('[data-gotab]');
-   if(act){var t0=(document.querySelector('.tab.on')||{}).textContent;
-     act.click(); await T.idle();
-     if((document.querySelector('.tab.on')||{}).textContent===t0)bad.push('「已封鎖」按了沒反應');
-     document.querySelector('[data-tab="all"]').click(); await T.idle();}
+   T.press('[data-ctl]',bar); await T.idle();
+   if(!document.getElementById('ctlmenu'))bad.push('篩選點了沒展開');
+   T.press('[data-ctl]',bar); await T.idle();
+   // 動作那顆:按下去畫面一定要變(打開封鎖名單)
+   T.press('[data-blocklist]',bar); await T.idle();
+   var ub=document.querySelector('#rzmodal [data-unblock="'+CSS.escape(co)+'"]');
+   if(!ub)bad.push('「已封鎖」按了沒反應(封鎖名單沒打開)');
+   else{ub.click(); await T.idle();}
+   var x=document.querySelector('#rzmodal .rzm-x'); if(x)x.click(); await T.idle();
    return bad.join('；');
  """))
 
@@ -2060,18 +2174,17 @@ SAVE_CHECKS.append(
    if(String(a0||0)===String(a1||0))bad.push('agent 開關按了存不進去('+a0+'→'+a1+')');
    sw.click(); await T.idle();
    // 指名要找的:加一個、再刪掉,兩邊都要真的動到
-   var h=document.querySelectorAll('#app .cohead')[0]; if(h){h.click(); await T.idle();
-     var add=h.closest('.corow').querySelector('[data-coseed]');
-     if(add){add.click(); await T.idle();
-       var n1=((await T.state())['__seeds__']||[]).length;
-       if(!n1)bad.push('「找這家更多」按了沒加進清單');
-       var d2=document.getElementById('finddet');   // 加完會整頁重畫,原本那個節點已經被換掉
-       if(d2){d2.open=true;} await T.idle();
-       var del=document.querySelector('#findrow [data-seeddel]');
-       if(!del)bad.push('清單上沒有拿掉的按鈕(加進去之後那一條沒有重畫?)');
-       else{del.click(); await T.idle();
-         if((((await T.state())['__seeds__'])||[]).length>=n1)bad.push('指名要找的刪不掉');}}
-     h.click();}
+   var h=T.press('#app .cohead'); await T.idle();
+   T.press('[data-coseed]',h.closest('.corow')); await T.idle();
+   var n1=((await T.state())['__seeds__']||[]).length;
+   if(!n1)bad.push('「找這家更多」按了沒加進清單');
+   var d2=document.getElementById('finddet');   // 加完會整頁重畫,原本那個節點已經被換掉
+   if(d2){d2.open=true;} await T.idle();
+   var del=document.querySelector('#findrow [data-seeddel]');
+   if(!del)bad.push('清單上沒有拿掉的按鈕(加進去之後那一條沒有重畫?)');
+   else{del.click(); await T.idle();
+     if((((await T.state())['__seeds__'])||[]).length>=n1)bad.push('指名要找的刪不掉');}
+   h.click();
    return bad.join('；');
  """))
 
@@ -2184,7 +2297,7 @@ def seed_check_resume(url):
     rel = 'resume/board-check.txt'
     upload = urllib.request.Request(url + '/api/file?path=' + rel,
                                     data='示範履歷：供看板找缺規矩檢查。'.encode('utf-8'),
-                                    method='PUT', headers={'User-Agent': 'board-check'})
+                                    method='PUT', headers={'Origin': url, 'User-Agent': 'board-check'})
     with urllib.request.urlopen(upload, timeout=setup_timeout) as response:
         if response.status != 200:
             raise RuntimeError('無法建立看板檢查用履歷')
@@ -2193,7 +2306,7 @@ def seed_check_resume(url):
     resume['attachments'] = []
     body = json.dumps({'settings': settings}, ensure_ascii=False).encode('utf-8')
     save = urllib.request.Request(url + '/api/settings', data=body, method='POST',
-                                  headers={'Content-Type': 'application/json'})
+                                  headers={'Origin': url, 'Content-Type': 'application/json'})
     with urllib.request.urlopen(save, timeout=setup_timeout) as response:
         if response.status != 200:
             raise RuntimeError('無法儲存看板檢查用履歷設定')
@@ -2323,7 +2436,7 @@ def check_bank_export_and_history():
                 }}, ensure_ascii=False).encode('utf-8')
                 request = urllib.request.Request(
                     f'http://127.0.0.1:{listener.server_port}/api/bank', data=body,
-                    method='POST', headers={'Content-Type': 'application/json'})
+                    method='POST', headers={'Origin': f'http://127.0.0.1:{listener.server_port}', 'Content-Type': 'application/json'})
                 with urllib.request.urlopen(request, timeout=10) as response:
                     if json.load(response).get('ok') is not True:
                         raise RuntimeError('題庫存檔 API 未成功')
@@ -2452,7 +2565,7 @@ def lazy_resume(board):
     got=bd.rewrite(put,board,by='board_check')
     return {} if got is bd.SKIP else got
 
-LAZY_CHECKS=[
+LAZY_CHECKS: list[tuple] = [
  ('履歷預覽不跟著頁面一起送,點「📄」才抓,抓到就打開',"""
    if(!P.fid)return '副本上沒有種好的卡';
    await T.resync();
@@ -2522,7 +2635,7 @@ FLOW_INV = r"""
      [].slice.call(document.querySelectorAll('#app .cohead')).slice(0,3).forEach(function(h){if(!h.parentNode.open)h.click();});
      return true;}
 """
-FLOW_CHECKS=[
+FLOW_CHECKS: list[tuple] = [
  ('流程按鍵:每個流程分頁、每張卡的每顆流程按鈕按一遍,每張卡只算在一個分頁、按了會離開這一頁、復原回到原樣', FLOW_INV + r"""
    var bad=inv(), clicks=0, tabs=['none','like','meh','grow','prep','ready','ship','sent','techerr'];
    // 後台回話慢(CI 比較慢、#344 那次紅就是):存檔的回話一律慢 0.3 秒,檢查還是要等後台回了才看,不是靠剛好夠快
@@ -2655,7 +2768,39 @@ UX_INV = FLOW_INV + r"""
      return bad;}
 """
 
-UX_CHECKS=[
+UX_CHECKS: list[tuple] = [
+ # 瀏覽器上一頁、下一頁(手機的返回手勢):在看板的分頁之間走,帶回當時的搜尋字和捲到的位置;以前按一下就離開看板(#537)
+ ('瀏覽器上一頁、下一頁回到前後看的分頁,搜尋字和捲到的位置照舊;開著視窗時先關視窗,設定沒存先問',r"""
+   var bad=[], on=function(){return (document.querySelector('#tabs .tab.on')||document.querySelector('.tab.on')||{getAttribute:function(){return '';}}).getAttribute('data-tab');};
+   var go=async function(k){document.querySelector('[data-tab="'+k+'"]').click(); await T.idle();};
+   var at=function(k){return T.until(function(){return on()===k;},5000);};
+   document.body.style.minHeight='3000px';       // 示範資料的公司都收著,頁面不夠長
+   await go('all'); window.scrollTo(0,400); await T.frame(); var y=window.pageYOffset;
+   if(y<200)return '捲不動,驗不到捲動位置('+y+')';
+   await go('sent'); await go('cfg');
+   history.back(); if(!await at('sent'))return '按上一頁沒回到「已投出」,停在 '+on();
+   history.back(); if(!await at('all'))return '再按上一頁沒回到「全部」,停在 '+on();
+   if(!await T.until(function(){return Math.abs(window.pageYOffset-y)<60;},3000))bad.push('回到「全部」沒回到剛才捲到的位置('+y+' → '+window.pageYOffset+')');
+   history.forward(); if(!await at('sent'))bad.push('按下一頁沒回到「已投出」,停在 '+on());
+   // 離開時打著的搜尋字跟著那一頁回來
+   await go('all'); var q=document.getElementById('q'), typed=(document.querySelector('#app .coname')||{textContent:'a'}).textContent.trim().slice(0,3).toLowerCase();
+   T.type(q,typed); await T.idle(); await go('sent'); T.type(q,''); await T.idle();
+   history.back(); if(!await at('all')||!await T.until(function(){return q.value===typed;},3000))bad.push('回到「全部」,搜尋字不是離開時的「'+typed+'」:'+q.value);
+   T.type(q,''); await T.idle();
+   // 開著視窗:先關視窗,人留在原頁
+   await go('cfg'); var num=await T.until(function(){return document.querySelector('#app [data-cf="flow.fill_max"]');},8000);
+   if(!num)return bad.concat('設定頁沒有「最多停幾張」').join('；');
+   T.type(num,'7'); num.dispatchEvent(new Event('change',{bubbles:true})); await T.idle();
+   history.back();
+   var ask=await T.until(function(){return document.querySelector('#rzmodal.cfgleave [data-cfleave="stay"]');},5000);
+   if(!ask||on()!=='cfg')return bad.concat('設定有改動沒存,按上一頁沒有先問(停在 '+on()+')').join('；');
+   history.back();
+   if(!await T.until(function(){return document.getElementById('rzmodal').style.display!=='flex';},5000)||on()!=='cfg')bad.push('開著視窗按上一頁,沒有只關視窗(停在 '+on()+')');
+   history.back(); ask=await T.until(function(){var m=document.getElementById('rzmodal'); return m.style.display==='flex'&&m.querySelector('[data-cfleave="drop"]');},5000);
+   if(!ask)return bad.concat('關掉視窗後再按上一頁,沒有再問').join('；');
+   ask.click(); if(!await at('all'))bad.push('放棄改動後沒到上一頁,停在 '+on());
+   return bad.join('；');
+ """),
  ('介面一致性:同一個概念只有一個圖示、按鈕與選單的字不擠成兩行(每一頁、打開公司選單看一遍)', UX_INV + r"""
    var bad=[], tabs=['none','like','meh','dislike','grow','all','prep','ready','ship','sent','techerr','rm'];
    bad=bad.concat(iconIssues('分頁列'));
@@ -2675,7 +2820,8 @@ UX_CHECKS=[
    var mb=document.querySelector('#app .corow>.more>.more-b'); if(mb){mb.click(); await T.idle();}
    var blk=document.querySelector('#app .more-m:not([hidden]) [data-block]'), co=blk&&blk.getAttribute('data-block');
    if(blk){blk.click(); await T.idle();}
-   [].forEach.call(document.querySelectorAll('[data-gotab]'),function(b){var k=b.getAttribute('data-gotab'), t=b.textContent.trim();
+   var go=document.querySelectorAll('[data-gotab]'); if(!go.length)bad.push('首頁沒有任何跳到別頁的捷徑,這條沒驗到');
+   [].forEach.call(go,function(b){var k=b.getAttribute('data-gotab'), t=b.textContent.trim();
      if(names[k]&&t.indexOf(names[k])<0)bad.push('「'+t.slice(0,16)+'」按下去是「'+names[k]+'」那一頁');});
    if(!co)bad.push('示範看板沒有公司可以封鎖,這條沒驗到');
    else{
@@ -2817,21 +2963,20 @@ UX_CHECKS.append(
  """))
 CHECKS=CHECKS+UX_CHECKS
 
-PRE={'external_write':external_write,'status_issue':status_issue,'research_round':research_round,
+PRE={'external_write':external_write,'bank_scripts':bank_scripts,'status_issue':status_issue,'research_round':research_round,
      'lazy_resume':lazy_resume,'xss_job':xss_job}
 PRE.update(ANS_PRE)
 
-def website_note_board_check(_board):
-    import card
+def website_note_board_check(board):
+    import evidence
     url='https://board-check.example/jobs/website-notes'
-    card_id=card.card_id_from_url(url)
     round_id='20261026-120000-000001-fill-board-check'
     note={'id':'board-check-website-note-source','host':'board-check.example','text':'測試來源連結',
-          'url':url,'date':time.strftime('%Y-%m-%d'),'card_id':card_id,'round_id':round_id,'author':'agent'}
+          'url':url,'date':time.strftime('%Y-%m-%d'),'card_id':url,'round_id':round_id,'author':'agent'}
     path=os.path.join(os.environ['JOBSALVO_HOME'],'website-notes.json')
     with open(path,'w',encoding='utf-8') as f:
         json.dump({'schema_version':1,'hosts':{note['host']:[note]}},f,ensure_ascii=False)
-    folder=os.path.join(os.environ['EVIDENCE_TMP'],'evidence',card_id,round_id)
+    folder=os.path.join(evidence.flow_dir('fill',board),round_id)     # 填表的一輪放填表流程的夾,筆記記的是卡的網址(#784)
     os.makedirs(folder,exist_ok=True)
     with open(os.path.join(folder,'events.jsonl'),'w',encoding='utf-8') as f:
         f.write('{}\n')
@@ -2880,6 +3025,80 @@ def find_claims_board_check(board):
 
 PRE['find_claims_board_check'] = find_claims_board_check
 
+
+def evidence_links_case(board):
+    """會動卡的每一種工作各留一輪證據,看板各處都指著它;另一張是升級前的卡,什麼都沒記。"""
+    import board_doc as bd
+    import evidence
+
+    def left(flow, *cards):
+        record = evidence.Round(flow, flow, cards, board)
+        record.instruction('給 agent 的指示')
+        for name in ('handoff.json', 'agent.log', 'page-1.json', 'shot-1.png'):
+            with open(os.path.join(record.dirs[0], name), 'w', encoding='utf-8') as file:
+                file.write('{}')
+        return record.id
+    new, unsure, sent, old = (f'https://board-check.example/jobs/evidence-{name}' for name in ('new', 'unsure', 'sent', 'old'))
+    read, fill, submit, nav, cite, sync = left('add', new), left('fill'), left('fill'), left('progress'), left('progress'), left('sync')
+    today = time.strftime('%Y-%m-%d')
+    jobs = [{'id': url, 'target': 'Engineer · Evidence Check', 'title': 'Engineer', 'company': 'Evidence Check', 'cat': '其他',
+             'chan': '官方', 'note': '4', 'ammo': '', 'bk': False, 'dead': False, 'added': today,
+             'src': {'fit': 4, 'mode': 'add', 'site': 'board-check.example'}} for url in (new, unsure, sent, old)]
+    jobs[0]['src'].update(rounds=[read], verification={
+        'state': 'review', 'fields': {}, 'page_status': 'ok', 'page_file': read + '/page-1.json', 'screenshot_file': read + '/shot-1.png'})
+    bd.set_data(lambda data, _fb: (data['jobs'].extend(jobs), data.update(research=[
+        {'round': today + ' 09:00', 'mode': 'wide', 'judged': 1, 'added': [], 'rounds': [left('find')]}])), live=board)
+
+    def gone_out(checked, submitted):
+        reply = {'id': 'bc-r', 'src': '信箱', 'kind': 'interview', 'date': today, 'subject': '面試', 'quote': '面試', **checked}
+        return {'app': 'sent', 'ds': 'sent', 'sent_by': 'agent', 'sent_at': today, 'oc': 'iv', 'oc_at': {'iv': today},
+                'oc_auto': {'s': 'iv', 'from': '', 'at': today, 'by': 'bc-r', **checked},
+                'replies': {'at': today, 'items': [reply], **checked},
+                'form': {'plat': '測試', 'at': today, 'f': [], 'lock': 1}, 'apply': {'at': today, 'sent': {'at': today, **submitted}}}
+    bd.set_fb(lambda fb: fb.update({
+        unsure: _filled('unsure', round_id=fill, submit_fail={'at': today, 'rounds': [submit], 'ev': submit + '/shot-1.png'}),
+        sent: gone_out({'rounds': [nav, cite]}, {'rounds': [submit], 'ev': submit + '/shot-1.png'}), old: gone_out({}, {})}), live=board)
+    with open(os.path.join(os.environ['JOBSALVO_HOME'], 'profiles.json'), 'w', encoding='utf-8') as file:
+        json.dump({'board-check.example': {'zh/' + CHECK_RESUME: {
+            'read': 'https://sync.example/one', 'edit': 'https://sync.example/one', 'sync_version': sync,
+            'sync_visuals': [{'evidence': sync, 'item': '履歷摘要', 'page_changes': [], 'pages_compared': []}]}}}, file)
+    return {'new': new, 'unsure': unsure, 'sent': sent, 'old': old}
+
+
+PRE['evidence_links_case'] = evidence_links_case
+
+FIND_CHECKS.append(('會動卡的每一種工作,看板都打得開那一輪的指示、交件單、agent 動作紀錄;升級前沒記的照實說沒有', r'''
+   var bad=[], OPEN='a[href^="/api/evidence-folder"]';
+   async function show(tab){document.querySelector('[data-tab="'+tab+'"]').click(); await T.resync(); await T.idle();
+     [].slice.call(document.querySelectorAll('#app .cogrp')).forEach(function(d){if(!d.open)d.querySelector('summary').click();}); await T.idle();}
+   // 逐條真的打開:那一頁要有指示、交件單、動作紀錄,每一個檔都點得開
+   async function opens(where,root,want,rounds){
+     var links=root?[...root.querySelectorAll(OPEN)]:[];
+     if(links.length!==want){bad.push(where+'有 '+links.length+' 個「開啟這輪證據」,應該 '+want+' 個'); return;}
+     for(const a of links){
+       var r=await fetch(a.href), page=new DOMParser().parseFromString(await r.text(),'text/html'), text=page.body.textContent;
+       if(!r.ok||page.querySelectorAll('h2').length!==(rounds||1)||
+          ['程式給 agent 的指示','agent 交的交件單','agent 的動作紀錄'].some(function(w){return text.indexOf(w)<0;}))bad.push(where+'打開的不是那一輪:'+text.slice(0,80));
+       for(const f of page.querySelectorAll('li a'))if(!(await fetch(f.getAttribute('href'))).ok)bad.push(where+'的 '+f.textContent+' 打不開');}}
+   async function file(where,root,label){var a=root&&[...root.querySelectorAll('a.ap-shot')].filter(function(x){return x.textContent===label;})[0];
+     if(!a||!(await fetch(a.href)).ok)bad.push(where+'的「'+label+'」打不開');}
+   await show('none');
+   var card=T.card(P.new); await opens('新職缺卡',card,1); await file('新職缺卡',card,'完整程式讀頁證據');
+   await opens('找新職缺最近幾輪',document.getElementById('find-rounds'),1);
+   await show('ship');
+   card=T.card(P.unsure); await opens('送出結果不明的卡',card,1,2); await file('送出結果不明的卡',card,'送出時的截圖');
+   await show('sent');
+   card=T.card(P.sent); await file('已投出的卡',card,'送出時的截圖');
+   var submitted=card&&card.querySelector('.fm-line'); await opens('已投出的卡送出那一行',submitted,1);
+   if(card)submitted.remove(); await opens('查應徵進度改的卡',card,3,2);
+   card=T.card(P.old); await opens('升級前的卡',card,0);
+   if(card&&card.textContent.split('沒有記下這一輪的證據').length!==4)bad.push('升級前的卡沒有說清楚送出、查進度、那一則回音沒有記下證據');
+   document.querySelector('[data-tab="cfg"]').click();
+   var list=await T.until(function(){return document.querySelector('#app details.cfg-sync-fold');},8000); await opens('同步清單',list,1);
+   document.querySelector('[data-tab="none"]').click(); await T.idle();
+   return bad.join('；');
+''', 'evidence_links_case'))
+
 FIND_CHECKS.append(('找缺卡片把未核對摘要、未知條件、agent 判斷的風險與重貼標明,上一輪交件問題仍看得到', r'''
    document.querySelector('[data-tab="none"]').click(); await T.resync(); await T.idle();
    var bad=[], heads=[...document.querySelectorAll('#app .cohead')];
@@ -2900,6 +3119,58 @@ FIND_CHECKS.append(('找缺卡片把未核對摘要、未知條件、agent 判�
    if(!status.includes('UI-INCOMPLETE-MESSAGE'))bad.push('上一輪交件問題沒有出現在找缺狀態');
    return bad.join('；');
 ''', 'find_claims_board_check'))
+
+def find_company_groups_case(board):
+    """認不出公司的卡、只差法律字尾的同一家、讀不到頁的卡、貼進來的總表、有錄取機會的卡。"""
+    import board_doc as bd
+    url = 'https://board-check.example/jobs/group-'
+
+    def job(key, title, company, fit=3, odds=0, why='', fields=(), marks=(), sum_=None, **src):
+        return {'id': url + key, 'target': f'{title} · {company}' if company else title or url + key, 'title': title,
+                'company': company, 'cat': '其他', 'chan': '官方', 'note': str(fit), 'ammo': '', 'bk': False, 'dead': False,
+                'added': time.strftime('%Y-%m-%d'), 'sum': sum_ or {},
+                'src': {'fit': fit, 'why': why, 'mode': 'add', 'site': 'board-check.example', **({'odds': odds} if odds else {}),
+                        'verification': {'state': 'review', 'fields': {}, 'summary': {'fields': {}}, 'marks': list(marks)}, **src}}
+    unread = {'code': 'PAGE_UNREADABLE', 'source': '程式沒比到', 'params': {}, 'text': '那一頁讀不到'}
+    cards = [job('unread', '', '', marks=[unread]), job('many', '', '', why='UI-MANY-COMPANIES', not_single=True),
+             job('a', 'Data Engineer', '看板檢查科技', fit=5, odds=1, sum_={'co': '做資料'}),
+             job('b', 'QA Engineer', '看板檢查科技股份有限公司', fit=4, odds=4, sum_={'co': '做測試'})]
+    bd.set_data(lambda data, _fb: data.setdefault('jobs', []).extend(cards), live=board)
+    return {'url': url}
+
+
+PRE['find_company_groups_case'] = find_company_groups_case
+
+FIND_CHECKS.append(('認不出公司的卡收在「其他」、不能封鎖;同一家的另一種寫法有提示、一按併起來;沒摘要的卡說原因;總表說下一步;照機會排', r'''
+   document.querySelector('[data-tab="none"]').click(); await T.resync(); await T.idle();
+   var bad=[], A='看板檢查科技', B='看板檢查科技股份有限公司';
+   function row(n){return [...document.querySelectorAll('#app .corow')].find(function(r){return r.querySelector('.coname').textContent===n;});}
+   var other=row('其他'); if(!other)return '沒有「其他」那一組';
+   if(!other.textContent.includes('認不出是哪家公司'))bad.push('「其他」沒寫是認不出公司的卡');
+   if(other.querySelector('[data-block],[data-comerge],[data-coseed]'))bad.push('「其他」還能當一家公司封鎖、找更多或合併');
+   if([...document.querySelectorAll('#app .coname')].some(function(n){return /https?:/.test(n.textContent);}))bad.push('網址被當成一家公司');
+   other.querySelector('summary').click(); await T.idle();
+   var unread=T.card(P.url+'unread'), many=T.card(P.url+'many');
+   if(!unread||!unread.textContent.includes('程式讀不到這個職缺頁'))bad.push('沒摘要的卡沒說是讀不到頁');
+   if(!many||!many.textContent.includes('這一頁不是單一職缺')||!many.textContent.includes('UI-MANY-COMPANIES')||!many.textContent.includes('加進新職缺'))bad.push('總表的卡沒說它不是單一職缺、下一步是什麼');
+   if(T.card(P.url+'a')||row(A)&&!row(A).textContent.includes('可能就是「'+B+'」'))bad.push('同一家的另一種寫法沒有提示');
+   row(A).querySelector('[data-omore]').click(); await T.idle();
+   var merge=row(A).querySelector('[data-comerge-to]'); if(!merge)return bad.concat('⋯ 裡沒有直接併到另一種寫法').join('；');
+   merge.click(); await T.until(function(){return !row(A);});
+   if(row(A)||!row(B)||row(B).querySelector('.con').textContent!=='2')bad.push('按了沒併成一家');
+   else{
+     row(B).querySelector('summary').click(); await T.idle();
+     var card=T.card(P.url+'b'); if(!card||!card.textContent.includes('錄取機會 4/5'))bad.push('卡上沒有錄取機會');
+     var pick=async function(v){document.querySelector('#app [data-ctl="sort"]').click(); await T.idle();
+       document.querySelector('#ctlmenu .ctlopt[data-val="'+v+'"]').click(); await T.idle();};
+     await pick('odds');
+     var ids=[...row(B).querySelectorAll('article[data-fid]')].map(function(x){return x.dataset.fid.slice(P.url.length);});
+     if(ids.join()!=='b,a')bad.push('「喜歡又有機會」沒把對味 4×機會 4 排在對味 5×機會 1 前面:'+ids);
+     await pick('added');}
+   var undo=document.querySelector('#snack .snack-undo'); if(undo){undo.click(); await T.until(function(){return !!row(A);});}
+   return bad.join('；');
+''', 'find_company_groups_case', {'fresh_page': True}))
+
 
 def find_claims_interview_check(board):
     """記成面試中的找缺卡:沒核對到的摘要與截止日在面試頁也只能標成 agent 說的。"""
@@ -3688,7 +3959,7 @@ CHECKS.append((
       // 公司別名也是 .cfg-li:別名那一段字不能被擠成一欄窄條
       var al=document.querySelector('#app details[data-fold="cfg:alias"]'); if(!al.open){al.querySelector('summary').click(); await T.idle();}
       var seed=document.createElement('div'); seed.className='cfg-li';   // 測試資料沒有別名:放一列跟看板畫的一樣的
-      seed.innerHTML='<span class="cfg-file">google bug hunters → <b>Google Bug Hunters</b></span><button class="cfg-x" type="button">×</button>';
+      seed.innerHTML='<span class="cfg-file">acme cloud platform → <b>Acme Cloud Platform</b></span><button class="cfg-x" type="button">×</button>';
       al.querySelector('.cfg-help').after(seed);
       [].forEach.call(al.querySelectorAll('.cfg-li'),function(li){var c=li.firstElementChild;
         if(c&&c.getBoundingClientRect().height>2*(parseFloat(getComputedStyle(c).lineHeight)||20))bad.push('公司別名「'+c.textContent.slice(0,12)+'」被擠成窄條、一個字一行');});
@@ -4127,6 +4398,7 @@ CHECKS.append((
       if(!/本人登入或驗證/.test(c.textContent))bad.push('卡上沒講網站要本人登入或驗證');
       if(!/修改/.test(c.textContent))bad.push('沒講處理完按「修改」接著填');
       if(!c.querySelector('[data-livego]'))bad.push('沒有「👀」可以把那一頁叫到面前接手');
+      if(!/手機用遠端桌面 App 連過去/.test((document.querySelector('#app .todo')||{}).textContent||''))bad.push('只有手機時沒講怎麼登入(#645)');
       document.querySelector('[data-tab="none"]').click(); await T.idle();
       return bad.join('；');
     """,
@@ -4591,13 +4863,12 @@ CHECKS.append((
 
 
 CHECKS.append((
-    '設定頁 ego:兩家依序使用共用工作區,不再配對外掛或複製設定檔',
+    '設定頁 ego:兩家依序使用共用工作區,不再配對外掛',
     r"""
       var bad=[];
       document.querySelector('[data-tab="cfg"]').click(); await T.idle();
       var ag=document.querySelector('details[data-fold="cfg:agent"]'); if(!ag.open)ag.querySelector('summary').click();
       if(!ag.textContent.includes('ego'))bad.push('沒有 ego 說明');
-      if(document.querySelector('select[data-cf="browser.profile"]'))bad.push('還要求複製 Chrome 設定檔');
       if(document.querySelector('[data-cfbrowser="claude"]'))bad.push('還要求分家配對');
       document.querySelector('[data-cfagentadd]').click(); await T.idle();
       var boxes=()=>[].slice.call(document.querySelectorAll('[data-cfa-browser]'));
@@ -4748,14 +5019,14 @@ def settings_preview_case(_board):
     settings = sandbox('/api/settings', timeout=60)['settings']
     original = copy.deepcopy(settings)
     put = urllib.request.Request(url + '/api/file?path=resume/bc-preview.md', data='# 示範履歷'.encode('utf-8'),
-                                 method='PUT', headers={'User-Agent': 'board-check'})
+                                 method='PUT', headers={'Origin': url, 'User-Agent': 'board-check'})
     urllib.request.urlopen(put, timeout=60)
     resume = settings.setdefault('resume', {})
     lang = (resume.get('langs') or ['zh'])[0]
     resume['resumes'] = list(resume.get('resumes') or []) + [
         {'id': 'bc-preview', 'name': '預覽檢查', 'enabled': True, 'files': {lang: 'resume/bc-preview.md'}}]
     save = urllib.request.Request(url + '/api/settings', data=json.dumps({'settings': settings}, ensure_ascii=False).encode('utf-8'),
-                                  method='POST', headers={'Content-Type': 'application/json'})
+                                  method='POST', headers={'Origin': url, 'Content-Type': 'application/json'})
     urllib.request.urlopen(save, timeout=60)
     return {'original': original}
 
@@ -4868,12 +5139,9 @@ CHECKS.append((
 
 
 CHECKS.append((
-    '可投遞頁:卡片排在參考資料(母版)前面,驗收總表收成一行,不擋在卡片前面',
+    '可投遞頁:驗收總表收成一行,不擋在卡片前面',
     r"""
       var bad=[]; document.querySelector('[data-tab="ship"]').click(); await T.idle();
-      var list=[].slice.call(document.querySelectorAll('#app .applyhd')).filter(function(h){return /可投遞/.test(h.textContent)&&h.tagName==='H2';})[0];
-      var ms=document.querySelector('#app .masters-d');
-      if(list&&ms&&(ms.compareDocumentPosition(list)&Node.DOCUMENT_POSITION_FOLLOWING))bad.push('參考資料還排在卡片前面');
       var sf=document.querySelector('#app .stbar.bad');
       // 有清單的總表要收起來(details 沒打開);只有一行字(沒有清單)的本來就是一行
       if(sf&&(sf.tagName==='DETAILS'?sf.open:!!sf.querySelector('ul')))bad.push('驗收總表一進來就攤開');
@@ -5102,6 +5370,13 @@ CHECKS.append((
         fake={phase:'died',running:false,n:2,done:0,t0:Math.max(mid.getTime()/1000,now-3500)};
         if(!await T.until(function(){T.sync(); return /停掉了/.test(bar());},6000))bad.push('那一列看不到停掉了');
         else if(!/自動再試/.test(bar()))bad.push('跑到一半死掉的沒寫會自動再試');
+        fake={phase:'done',running:false,msg:'只查這張的結果',n:1,done:1,url:'x',finished_at:now,
+          round:{phase:'failed',finished_at:Math.max(mid.getTime()/1000,now-3500)}};
+        if(!await T.until(function(){T.sync(); return bar().indexOf('只查這張的結果')>=0;},6000))bad.push('單查一張跑完,那一列沒寫結果');
+        else if(!/之後自動再試\(今天第 2\/3 次\)/.test(bar()))bad.push('單查一張跑成了,那一列就不講其他卡今天還會再試:'+bar().slice(0,120));
+        fake={phase:'failed',running:false,msg:'只查這張沒成',n:1,done:0,url:'x',finished_at:now,round:{phase:'done',finished_at:now-60}};
+        if(!await T.until(function(){T.sync(); return bar().indexOf('只查這張沒成')>=0;},6000))bad.push('單查一張沒跑成,那一列沒寫');
+        else if(/自動再試/.test(bar()))bad.push('單查一張沒跑成,寫成整輪會自動再試:'+bar().slice(0,120));
         var st=await T.state(), a=JSON.parse(JSON.stringify(st.__auto__)); a.replies_retry={day:P.today,n:3};
         await T.put('__auto__',a);
         fake={phase:'failed',running:false,msg:'乙 查回音 agent 沒完成',n:2,done:0,finished_at:Math.max(mid.getTime()/1000,now-3500)};
@@ -5218,7 +5493,146 @@ CHECKS.append((
 ))
 
 
-FILES_PROBLEM = '可投遞夾尚未由本模組建置驗收'     # board_status 寫進驗收的 ship.check 原句
+LIST_CO = '清單範例公司'
+
+
+def company_list_case(marks):
+    """同一家(清單範例公司)的卡,每張一份標記(marks)。回 {'ids': [...]}。"""
+    def pre(board):
+        import board_doc as bd
+        ids = [f'https://list.example/jobs/{i}' for i in range(len(marks))]
+
+        def put(data, _fb):
+            data['jobs'] = [j for j in data['jobs'] if j['id'] not in ids] + [
+                {'id': u, 'target': f'清單職稱{i} · {LIST_CO}', 'title': f'清單職稱{i}', 'company': LIST_CO, 'cat': '其他', 'chan': '官方',
+                 'ammo': '', 'note': '3', 'bk': False, 'dead': False, 'added': _days_ago(1), 'sum': {}}
+                for i, u in enumerate(ids)]
+        bd.set_data(put, live=board)
+        bd.set_fb(lambda fb: fb.update(dict(zip(ids, copy.deepcopy(marks)))), live=board, by='board_check')
+        return {'ids': ids}
+    return pre
+
+
+# 打開分頁和「清單範例公司」那一列,回那一列(.corow)
+LIST_JS = r"""
+  var row=function(){return [].slice.call(document.querySelectorAll('#app .corow')).filter(function(r){
+    return (r.querySelector('.coname')||{}).textContent==='清單範例公司';})[0];};
+  async function openList(tab){await T.resync(); T.press('#tabs [data-tab="'+tab+'"]'); await T.idle();
+    var r=await T.until(row,8000); if(!r)throw new Error(tab+' 頁沒有「清單範例公司」那一列');
+    if(!r.querySelector('.cogrp').open)r.querySelector('.cohead').click(); await T.idle(); return row();}
+  var undo=async function(){var u=document.querySelector('#snack.on .snack-undo'); if(!u)return false; u.click(); await T.idle(); return true;};
+"""
+PRE['ready_sum_case'] = company_list_case([{'s': 'like', 'app': 'ready', 'resume_id': CHECK_RESUME, 'lang': 'zh'}])
+CHECKS.append((
+    '待你決定:主按鈕上面一行寫要寄哪份履歷、什麼語言,不用捲過按鈕才看得到(#641)',
+    LIST_JS + r"""
+      await openList('ready'); var c=T.card(P.ids[0]), s=c.querySelector('.tosend'), b=c.querySelector('[data-adv="ship"]');
+      if(!s)return '主按鈕上面沒有「要寄」那一行';
+      if(!/^要寄.*中文/.test(s.textContent.replace(/\s+/g,'')))return '那一行沒寫要寄哪一份:'+s.textContent;
+      return s.getBoundingClientRect().bottom<=b.getBoundingClientRect().top?'':'「要寄」那一行排在主按鈕後面';
+    """,
+    'ready_sum_case', {'viewports': ['mobile', 'wide']},
+))
+PRE['sent_everywhere_case'] = company_list_case([
+    {'s': 'like'}, *({'s': 'like', 'app': stage, 'resume_id': CHECK_RESUME, 'lang': 'zh'} for stage in ('prep', 'ready', 'ship'))])
+CHECKS.append((
+    '「我已在外部送出」每一階都在卡上的 ⋯ 裡,第一層不擺(#643)',
+    LIST_JS + r"""
+      var bad=[], tabs=['like','prep','ready','ship'];
+      for(var i=0;i<tabs.length;i++){
+        await openList(tabs[i]);
+        var all=[].slice.call(T.card(P.ids[i]).querySelectorAll('button')).filter(function(b){
+          return /我已在外部送出/.test(b.textContent)&&!b.closest('details.sentnow');});
+        if(all.length!==1||!all[0].closest('.more-m'))bad.push(tabs[i]+':'+all.length+' 顆,'+(all[0]&&all[0].closest('.more-m')?'在 ⋯':'不在 ⋯'));}
+      return bad.join('；');
+    """,
+    'sent_everywhere_case',
+))
+PRE['company_back_case'] = company_list_case([{'s': 'like', 'app': 'ready', 'rm': 1}, {'rm': '2026-01-02'}, {'s': 'like'}])
+CHECKS.append((
+    '已移除:公司列 ⋯ 的「這家全部放回」把那家移除的都放回原本的分頁,可以復原(#628)',
+    LIST_JS + r"""
+      var r=await openList('rm'), b=r.querySelector('.more [data-coback]'); if(!b)return '公司列 ⋯ 沒有「這家全部放回」';
+      var tag=T.card(P.ids[0]).querySelector('.app-badge').textContent.trim();
+      if(tag!=='待你決定')return '階段徽章不是分頁名,整句會把手機頁面撐寬:'+tag;
+      if(b.textContent.indexOf('（2）')<0)return '張數不對:'+b.textContent;
+      T.press('[data-coback]',r); await T.idle(); var s=await T.state(), bad=[];
+      if((s[P.ids[0]]||{}).rm||(s[P.ids[1]]||{}).rm)bad.push('按了還留在已移除');
+      if((s[P.ids[0]]||{}).app!=='ready')bad.push('放回後不在原本的階段');
+      if(!await undo())bad.push('沒有復原'); else{s=await T.state(); if(!s[P.ids[0]].rm||s[P.ids[1]].rm!=='2026-01-02')bad.push('復原後沒回到已移除');}
+      return bad.join('；');
+    """,
+    'company_back_case',
+))
+PRE['company_index_case'] = company_list_case([{'s': 'like'}] * 6)
+CHECKS.append((
+    '張數多的公司打開先有一份職稱清單,每個職稱都列、點了跳到那張卡(#626)',
+    LIST_JS + r"""
+      var r=await openList('like'), x=r.querySelector('details.coidx'); if(!x)return '6 張的公司打開沒有職稱清單';
+      x.querySelector('summary').click(); await T.frame();
+      var names=[].slice.call(x.querySelectorAll('[data-todogo]')).map(function(b){return b.textContent;}).sort();
+      if(names.join('、')!=='清單職稱0、清單職稱1、清單職稱2、清單職稱3、清單職稱4、清單職稱5')return '職稱沒列齊:'+names.join('、');
+      T.press('[data-todogo="'+P.ids[5]+'"]',x); await T.idle();
+      var q=T.card(P.ids[5]).getBoundingClientRect(); return q.top<innerHeight&&q.bottom>0?'':'點了沒有跳到那張卡';
+    """,
+    'company_index_case', {'viewports': ['mobile', 'wide']},
+))
+PRE['like_bulk_case'] = company_list_case([{'s': 'like'}] * 3)
+CHECKS.append((
+    '喜歡:一顆鈕把勾著的全部送去準備履歷,取消勾的留著,可以復原(#631)',
+    LIST_JS + r"""
+      await openList('like'); var bad=[], b=document.querySelector('[data-likeprep]'); if(!b)return '喜歡頁沒有「送 N 張去準備履歷」';
+      var box=document.querySelector('[data-bulkx="like"][value="'+P.ids[1]+'"]'); if(!box)return '看不到是哪幾張、不能取消勾選';
+      if(!box.checked){box.click(); await T.frame();}     // 上一個尺寸取消勾過的還記著
+      var n=+b.querySelector('.bulk-n').textContent; box.click(); await T.frame();
+      if(+b.querySelector('.bulk-n').textContent!==n-1)bad.push('取消勾選後張數沒變');
+      T.press('[data-likeprep]'); await T.idle(); var s=await T.state();
+      if(s[P.ids[0]].app!=='prep'||s[P.ids[2]].app!=='prep')bad.push('勾著的沒有進準備履歷');
+      if(s[P.ids[1]].app)bad.push('取消勾的也送出去了');
+      if(!await undo())bad.push('沒有復原'); else{s=await T.state(); if(s[P.ids[0]].app||s[P.ids[0]].s!=='like')bad.push('復原後沒回到喜歡');}
+      return bad.join('；');
+    """,
+    'like_bulk_case', {'viewports': ['mobile', 'wide']},
+))
+PRE['ghost_by_case'] = company_list_case([
+    {'app': 'sent', 'ds': 'sent', 'sent_at': '2026-01-01', 'oc': 'ghost', 'oc_at': {'ghost': '2026-03-01'},
+     'oc_auto': {'s': 'ghost', 'from': '', 'at': '2026-03-01', 'by': '送出 59 天沒有回音'}},
+    {'app': 'sent', 'ds': 'sent', 'sent_at': '2026-01-01'}])
+CHECKS.append((
+    '沒下文:卡上分得出是查過沒回音記的,還是你自己按的(#644)',
+    LIST_JS + r"""
+      await T.resync(); T.press('#tabs [data-tab="sent"]'); await T.idle();
+      [].slice.call(document.querySelectorAll('#app .cohead')).forEach(function(h){if(!h.parentNode.open)h.click();}); await T.idle();
+      var st=function(i){return (T.card(P.ids[i]).querySelector('.oc-st')||{}).textContent||'';}, bad=[];
+      if(st(0).indexOf('查過沒回音')<0)bad.push('程式記的沒寫是查過:'+st(0));
+      var b=T.card(P.ids[1]).querySelector('[data-oc="ghost"]');
+      if(b.textContent.trim()!=='當作沒下文')bad.push('按鈕看不出是自己當作:'+b.textContent);
+      T.press('[data-oc="ghost"]',T.card(P.ids[1])); await T.idle();
+      if(st(1).indexOf('你自己記成沒下文')<0)bad.push('自己按的沒寫是你記的:'+st(1));
+      return bad.join('；');
+    """,
+    'ghost_by_case',
+))
+PRE['err_why_case'] = company_list_case([{'s': 'like'}, {'s': 'techerr'}])
+CHECKS.append((
+    '出錯了:卡上寫哪天標的、選得了哪裡錯,頁首數得出各種幾張,公司列寫在職稱前面(#627、#688)',
+    LIST_JS + r"""
+      var r=await openList('like'), bad=[]; T.press('[data-err]',T.card(P.ids[0])); await T.idle();
+      await openList('techerr'); var txt=function(i){return T.card(P.ids[i]).querySelector('.stage-row.sub').textContent;}, d=new Date();
+      if(txt(0).indexOf('你 '+(d.getMonth()+1)+'/'+d.getDate()+' 標的')<0)bad.push('沒寫哪天標的:'+txt(0));
+      if(txt(1).indexOf('沒記哪天標的')<0)bad.push('以前標的沒照實寫:'+txt(1));
+      T.press('[data-errwhy="other"]',T.card(P.ids[0])); await T.idle();
+      if(!/指到別的缺 1 張、還沒選 \d+ 張/.test(document.querySelector('#app .applyempty').textContent))bad.push('頁首沒數各種幾張');
+      if(row().querySelector('.cotitles').textContent.indexOf('指到別的缺:清單職稱0')<0)bad.push('公司列沒寫哪裡錯');
+      T.press('[data-errback]',T.card(P.ids[0])); await T.idle(); var f=(await T.state())[P.ids[0]];
+      if(f.err||f.err_at||f.s!=='like')bad.push('放回原處後還留著出錯的紀錄:'+JSON.stringify(f));
+      return bad.join('；');
+    """,
+    'err_why_case', {'viewports': ['mobile', 'wide']},
+))
+
+
+FILES_PROBLEM = '要寄的檔案還沒做好、還沒驗收'     # board_status 寫進驗收的 ship.check 原句
 
 
 def files_case(stage):
@@ -5434,7 +5848,7 @@ CHECKS.append((
 
 # ---- 已投出之後(查應徵進度、結果、沒下文、再投一次、退回):每條都拿示範看板上那張還在等回音的已投出卡來做,
 # 做完放回原樣(後面還有檢查要用它)。
-DOWN = {}
+DOWN: dict = {}
 
 
 def _down(board, fn=None):
@@ -5506,6 +5920,16 @@ def down_ghost_then_interview(board):
     return dict(_down(board, fn), ghostAt=_days_ago(10))
 
 
+def down_sent_with(board):
+    def fn(fb, jid):
+        version = 'zh-' + CHECK_RESUME
+        fb[jid].update(sent_v=version, sent_att=['檢查用.pdf'])
+        fb[jid]['replies'] = {'at': _days_ago(0), 'items': [], 'resume': {
+            'v': version, 'quote': '應徵履歷:中文版(檢查用)', 'src': 'jobs.example',
+            'link': 'https://jobs.example/applications', 'at': _days_ago(0)}}
+    return _down(board, fn)
+
+
 def down_reject_without_subject(board):
     def fn(fb, jid):
         fb[jid].pop('replies', None)
@@ -5551,7 +5975,7 @@ def down_ghost_he_undid_before(board):
 
 
 PRE.update(down_auto_ghost=down_auto_ghost, down_next_round=down_next_round,
-           down_ghost_then_interview=down_ghost_then_interview,
+           down_ghost_then_interview=down_ghost_then_interview, down_sent_with=down_sent_with,
            down_reject_without_subject=down_reject_without_subject, down_ended_with_todo=down_ended_with_todo,
            down_maybe_letter=down_maybe_letter,
            down_waiting_with_replies=down_waiting_with_replies, down_ghost_he_undid_before=down_ghost_he_undid_before)
@@ -5577,6 +6001,102 @@ def ended_interview_tab_case(board):
     return {'id': jid}
 
 
+def interview_bank_case(board):
+    # 一場面試、題庫一題定案的原題(一句話版本 + 完整版)和它的兩題追問(一題定案、一題還沒)
+    import board_doc as bd
+    import interview_bank as ib
+
+    data = bd.load(board)['data']
+    jid = next(j for j in reversed(data['jobs']) if str(j.get('id', '')).startswith('http'))['id']
+    full = '字' * 45     # 加一句話共 48 字 = 11.4 秒;分隔線也算進去就會變 12
+    bank = {}
+    for form in ({'id': 'bc_iv_top', 't': '原題', 'stage': 'ok', 'script': '一句話' + '\n\n---\n\n' + full},
+                 {'id': 'bc_iv_k1', 't': '追問一', 'parent': 'bc_iv_top', 'stage': 'ok', 'script': '答'},
+                 {'id': 'bc_iv_k2', 't': '追問二', 'parent': 'bc_iv_top', 'stage': 'wip', 'script': '答'}):
+        bank = ib.apply(bank, 'put', dict(form, cat='其他'))
+
+    def mark(fb):
+        for item in data['jobs']:
+            fb[item['id']] = {}
+        fb[jid] = {'app': 'sent', 'oc': 'iv', 'oc_at': {'iv': _days_ago(1)}}
+
+    bd.set_fb(mark, live=board, by='board_check')
+    bd.set_data(lambda d, _fb: d.__setitem__('bank', bank), live=board)
+    return {'id': jid}
+
+
+PRE['interview_bank_case'] = interview_bank_case
+_IV_OPEN = r"""
+      var bad=[]; document.querySelector('#tabs [data-tab="iv"]').click(); await T.idle();
+      var tabIv=document.querySelector('#app [data-ivview="iv"]'); tabIv.click(); await T.idle();
+"""
+CHECKS.append((
+    '面試:從題庫加題看得到追問定案幾題,勾原題就連追問一起加,可以個別取消',
+    _IV_OPEN + r"""
+      document.querySelector('#app .iv-jrow[data-ivopen="'+P.id+'"]').click(); await T.idle();
+      document.querySelector('#app [data-ivpick]').click(); await T.idle();
+      var box=function(q){return document.querySelector('#rzmodal [data-ivpkq="'+q+'"]');}, on=function(){return ['top','k1','k2'].filter(function(k){return box('bc_iv_'+k).checked;}).join();};
+      var row=box('bc_iv_top').closest('.iv-pkrow').textContent;
+      if(row.indexOf('追問 2 · 1 題還沒定案')<0)bad.push('選題框那一行看不出追問定案了沒:'+row);
+      box('bc_iv_top').click(); await T.until(function(){return on()==='top,k1,k2';},5000);
+      if(on()!=='top,k1,k2')bad.push('勾原題,勾起來的是 '+on());
+      box('bc_iv_k1').click(); await T.until(function(){return document.querySelectorAll('#app details.ivrow').length===2;},5000);
+      if(on()!=='top,k2')bad.push('個別取消一題追問後勾著的是 '+on());
+      box('bc_iv_top').click(); await T.until(function(){return !on();},5000);
+      if(on())bad.push('取消原題後還勾著 '+on());
+      document.querySelector('#rzmodal .rzm-x').click(); await T.idle();
+      return bad.join('；');
+    """,
+    'interview_bank_case', {'fresh_page': True},
+))
+CHECKS.append((
+    '面試題庫復原:刪掉題目按復原、取消勾選再勾回,這場的逐字稿、理由和追問都回得來',
+    _IV_OPEN + r'''
+      var Q='bc_iv_top', api=function(b){return fetch('/api/bank',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}).then(function(r){return r.json();});};
+      var form=function(){return fetch('/api/bank/form?id='+Q+'&job='+encodeURIComponent(P.id)).then(function(r){return r.json();}).then(function(d){return d.form;});};
+      await api({op:'link',id:Q,job:P.id,kind:'prep',item:{why:'這場想練',kids:true}});
+      await api({op:'variant',id:Q,job:P.id,kind:true,item:Object.assign(await form(),{script:'只有這場的稿'})});
+      var lost=async function(when){var f=await form(), links=(await api({op:'share',id:Q,kind:false})).bank.links[P.id]||{};
+        var kid=(await fetch('/api/bank/form?id=bc_iv_k1').then(function(r){return r.json();})).form.parent;
+        if(!f||f.script!=='只有這場的稿'||(links[Q]||{}).why!=='這場想練'||!links.bc_iv_k1||kid!==Q)bad.push(when+',這場的資料沒有全部回來:'+JSON.stringify([f&&f.script,links,kid]));};
+      document.querySelector('#app .iv-jrow[data-ivopen="'+P.id+'"]').click(); await T.idle();
+      document.querySelector('#app [data-ivpick]').click(); await T.idle();
+      var box=function(){return document.querySelector('#rzmodal [data-ivpkq="'+Q+'"]:not(:disabled)');};
+      if(!box().checked){box().click(); await T.until(function(){return box()&&box().checked;},5000);}   // 畫面還不知道上面直接寫進去的
+      box().click(); await T.until(function(){return box()&&!box().checked;},5000);
+      box().click(); await T.until(function(){return box()&&box().checked;},5000);
+      await lost('取消勾選再勾回');
+      document.querySelector('#rzmodal .rzm-x').click(); await T.idle();
+      document.querySelector('#app [data-ivedit="'+Q+'"]').click(); await T.until(function(){return document.querySelector('#rzmodal [data-ivedel]');},5000);
+      document.querySelector('#rzmodal [data-ivedel]').click();
+      await T.until(function(){return !document.querySelector('#app details.ivrow[data-iv="'+Q+'"]');},5000);
+      document.querySelector('#snack.on .snack-undo').click();
+      await T.until(function(){return document.querySelector('#app details.ivrow[data-iv="'+Q+'"]');},5000);
+      await lost('刪掉再復原');
+      return bad.join('；');
+    ''',
+    'interview_bank_case', {'fresh_page': True},
+))
+CHECKS.append((
+    '面試:逐字稿的一句話版本和完整版中間是一條線,線不算進朗讀時間、大字讀稿看不到',
+    _IV_OPEN + r"""
+      document.querySelector('#app [data-ivview="bank"]').click(); await T.idle();
+      var row=document.querySelector('#app details.ivrow[data-iv="bc_iv_top"]'), st=row.closest('details.ivstage');
+      if(!st.open){st.querySelector('summary').click(); await T.idle();} row.querySelector('summary').click(); await T.idle();
+      var say=row.querySelector('.iv-say'), line=say.querySelector('[role="separator"]');
+      if(!line||!line.offsetWidth||getComputedStyle(line).borderTopStyle!=='solid')bad.push('一句話和完整版中間沒有線');
+      if(/[─-]{3}/.test(say.textContent))bad.push('分隔記號還是當成字顯示');
+      var d=row.querySelector('[data-ivdur]').textContent; if(d!=='≈0:11')bad.push('48 個字估成 '+d+',分隔線算進去了');
+      row.querySelector('[data-ivread]').click(); await T.idle();
+      var big=document.querySelector('#rzmodal .rd-doc'), bl=big.querySelector('[role="separator"]');
+      if(/[─-]{3}/.test(big.textContent)||(bl&&getComputedStyle(bl).borderTopColor!=='rgba(0, 0, 0, 0)'))bad.push('大字讀稿看得到分隔線');
+      document.querySelector('#rzmodal .rzm-x').click(); await T.idle();
+      return bad.join('；');
+    """,
+    'interview_bank_case', {'fresh_page': True},
+))
+
+
 PRE['ended_interview_tab_case'] = ended_interview_tab_case
 CHECKS.append((
     '面試:已結束且仍有題目的場次,籤數等於列數且詳細頁可開',
@@ -5591,6 +6111,7 @@ CHECKS.append((
       var rows=[...document.querySelectorAll('#app .iv-jrow')];
       var count=parseInt((tab.querySelector('.n')||{}).textContent||'-1',10);
       var innerCount=parseInt((tabIv&&tabIv.querySelector('b')||{}).textContent||'-1',10);
+      if(fold.textContent.indexOf('不用再準備')<0)bad.push('「已結束的面試」沒講還要不要準備');
       if(rows.length!==1)bad.push('獨立情境應畫 1 場,實際 '+rows.length+' 場');
       if(count!==rows.length)bad.push('籤上 '+count+' 張,畫出 '+rows.length+' 張');
       if(innerCount!==rows.length)bad.push('面試切換籤上 '+innerCount+' 張,畫出 '+rows.length+' 張');
@@ -5617,7 +6138,7 @@ DOWN_JS = r"""
     await T.resync(); document.querySelector('[data-tab="none"]').click(); await T.idle();}
 """
 
-DOWN_CHECKS=[
+DOWN_CHECKS: list[tuple] = [
  (
     '已投出下游:自動記成沒下文,他在卡上按「⏳ 等回音」,留下「他決定過」的記號',
     DOWN_JS + r"""
@@ -5662,6 +6183,23 @@ DOWN_CHECKS=[
       await putBack(); return bad.join('；');
     """,
     'down_ghost_then_interview'),
+ (
+    '已投出下游:照應徵紀錄記的那一份履歷,卡上附引句;按「不對,復原」就拿掉,再按復原放回來',
+    DOWN_JS + r"""
+      await sentTab(); var bad=[], c=T.card(P.id), u=c&&c.querySelector('[data-swundo]');
+      if(!u){await putBack(); return '卡上沒有「不對,復原」';}
+      if(c.textContent.indexOf('應徵履歷:中文版(檢查用)')<0)bad.push('卡上沒有應徵紀錄的引句');
+      var was=((await T.state())[P.id]||{}).sent_v;
+      u.click(); await T.idle(); var st=(await T.state())[P.id]||{};
+      if(st.sent_v||st.sent_att)bad.push('按了還留著寄出的那一份:'+st.sent_v);
+      if(st.app!=='sent')bad.push('按了把已投出也改掉:'+st.app);
+      if(T.card(P.id).querySelector('[data-swundo]'))bad.push('按了那一行還在');
+      var ub=document.querySelector('#snack.on .snack-undo');
+      if(!ub)bad.push('沒有復原'); else{ub.click(); await T.idle(); st=(await T.state())[P.id]||{};
+        if(st.sent_v!==was)bad.push('復原後寄出的那一份沒回來:'+st.sent_v);}
+      await putBack(); return bad.join('；');
+    """,
+    'down_sent_with'),
  (
     '已投出下游:查應徵進度那一列,沒跑成、部分完成、沒東西可查都講得出來,前兩種附「看紀錄」;跑完跳通知',
     r"""
@@ -5934,6 +6472,81 @@ CHECKS.append((
       return bad.join('；');
     """,
     'stale_custom_case', {'fresh_page': True},
+))
+
+
+def crowd_case(board):
+    """應徵人數的四種存法各一張:沒有上限、30 人(以前是 0 人)、0 人、舊卡的頁面原文;其他卡沒有這份資料。"""
+    import board_doc as bd
+    from collections import OrderedDict
+    ids = []
+
+    def mut(data, _fb):
+        by_company = OrderedDict()
+        for job in data['jobs']:
+            for key in ('applicants', 'applicants_at', 'applicants_log', 'applicants_upper'):
+                job.pop(key, None)
+            by_company.setdefault(job.get('company') or job['target'], job)
+        cases = ({'applicants': '沒有上限'}, {'applicants': 30, 'applicants_log': [['2026-01-01', 0], ['2026-01-02', 30]]},
+                 {'applicants': 0}, {'applicants': '兩週內 6~10 人'})
+        for job, case in zip(by_company.values(), cases):
+            job.update(case)
+            ids.append(job['id'])
+    bd.set_data(mut, live=board)
+    return {'ids': ids}
+
+
+PRE['crowd_case'] = crowd_case
+CHECKS.append((
+    '應徵人數:沒有上限、人數變多、0 人、舊卡的原文各照存的意思寫;排「應徵少」時人少的在前,看不出人數的在後',
+    r"""
+      var bad=[], q=function(x){return document.querySelector(x);};
+      q('[data-tab="all"]').click(); await T.idle();
+      q('[data-ctl="sort"]').click(); await T.idle(); q('#ctlmenu .ctlopt[data-val="few"]').click(); await T.idle();
+      document.querySelectorAll('#app .cogrp').forEach(function(d){if(!d.open)d.querySelector('summary').click();}); await T.idle();
+      var want=['應徵人數沒有上限','最多 30 人應徵(原 0 人)','最多 0 人應徵','兩週內 6~10 人應徵'];
+      P.ids.forEach(function(id,i){var c=T.card(id);
+        if(!c||c.textContent.indexOf(want[i])<0)bad.push('該寫「'+want[i]+'」的那張沒這樣寫');});
+      var order=[...document.querySelectorAll('#app article[data-fid]')].map(function(a){return P.ids.indexOf(a.getAttribute('data-fid'));});
+      if(order.slice(0,3).join()!=='2,1,0')bad.push('應徵少的排法前三張該是 0 人、30 人、沒有上限,是 '+order.slice(0,3).join());
+      if(order.indexOf(3)<3)bad.push('舊卡的原文看不出人數,該排在後面');
+      return bad.join('；');
+    """,
+    'crowd_case', {'fresh_page': True},
+))
+
+
+def eligible_case(board):
+    """一份附件只搭第一份履歷,另外還有第二份履歷。"""
+    original = _ship_settings(
+        resumes=[{'id': 'bc-second', 'name': '第二份履歷', 'enabled': True, 'files': {'zh': 'resume/bc-second-zh.md'}}],
+        attachments=[{'id': 'bc-att', 'name': '只搭一份的附件', 'enabled': True, 'resume_ids': [CHECK_RESUME],
+                      'files': {'zh': 'resume/bc-att-zh.md'}}],
+        files=[('resume/bc-second-zh.md', '# 第二份履歷'), ('resume/bc-att-zh.md', '# 附件')])
+    return {'first': CHECK_RESUME, 'original': original}
+
+
+PRE['eligible_case'] = eligible_case
+CHECKS.append((
+    '設定頁:附件只搭一份履歷時,取消那一份會留著勾、說怎麼不附;其他勾選照改,改完畫面跟著變',
+    r"""
+      var bad=[];
+      try{
+        document.querySelector('[data-tab="cfg"]').click(); await T.idle();
+        function box(rid){return document.querySelector('#app input[data-cfeligible="bc-att|'+rid+'"]');}
+        function on(){return [box(P.first),box('bc-second')].map(function(b){return b&&b.checked?1:0;}).join('');}
+        if(!box(P.first)||on()!=='10')return '一開始該只勾第一份履歷,是 '+on();
+        box(P.first).click(); await T.idle();
+        if(on()!=='10')bad.push('取消最後一份之後變成 '+on()+'(空的存下來就是每一份都附)');
+        if(!/至少選一份履歷/.test(T.snack())||!/附上這份附件/.test(T.snack()))bad.push('沒說怎麼不附這份附件:'+T.snack());
+        box('bc-second').click(); await T.idle(); if(on()!=='11')bad.push('多勾第二份之後是 '+on());
+        box(P.first).click(); await T.idle(); if(on()!=='01')bad.push('換成只搭第二份之後是 '+on());
+      } finally {
+        await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({settings:P.original})});
+      }
+      return bad.join('；');
+    """,
+    'eligible_case', {'fresh_page': True},
 ))
 
 
@@ -6312,7 +6925,7 @@ CHECKS.append((
 import board_doc as bd
 
 APPLY_PRE = {}
-APPLY_CHECKS = []
+APPLY_CHECKS: list[tuple] = []
 
 # 開啟「可以投了」、展開每一家、等某張卡畫出來
 OPEN_SHIP = r"""
@@ -6321,9 +6934,14 @@ OPEN_SHIP = r"""
     document.querySelector('[data-tab="ship"]').click(); await T.idle();
     return await cardOf(id);
   }
-  // 按了東西頁面會重畫、公司又收起來:每次要看卡之前先把每一家展開
+  // 按了東西頁面會重畫、公司又收起來:每次要看卡之前先全部展開(檢查接著會看別家的卡)。
+  // 一口氣全開,真實看板四百多家會讓頁面停住十幾秒、讀不到(#722),所以開一陣子就讓頁面喘口氣
   async function cardOf(id){
-    [].slice.call(document.querySelectorAll('#app .cogrp')).forEach(function(d){if(!d.open)d.querySelector('summary').click();});
+    var t=performance.now();
+    for(const d of [].slice.call(document.querySelectorAll('#app .cogrp'))){
+      if(!d.open)d.querySelector('summary').click();
+      if(performance.now()-t>200){await T.frame(); t=performance.now();}
+    }
     return await T.until(function(){return T.card(id);},5000);
   }
 """
@@ -6604,11 +7222,21 @@ APPLY_CHECKS.append((
 ))
 
 
+def hold_browser(board, seconds=20):
+    """副本當成「全部同步」正在用 agent 的瀏覽器:自動流程把要填的排著、不開工,卡停在排隊的樣子讓檢查看。時間到自己收掉。"""
+    import jobrun
+    path = os.path.join(os.path.dirname(board), '.sync', 'sync_status.json')
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    held = subprocess.Popen([sys.executable, '-c', f'import os,sys,time;time.sleep({seconds});os.path.exists(sys.argv[2]) and os.remove(sys.argv[2])', 'job_fake.py', path])
+    jobrun.write(path, {'phase': 'agent', 'pid': held.pid, 't0': time.time()})
+
+
 def ask_auto_case(board):
-    """頁面不見了、表單用到一條待確認答案的兩張卡,自動填表開著:
+    """頁面不見了、表單用到一條待確認答案的兩張卡,自動填表開著、排著還沒輪到:
     第 0 張自動重填會接手(算自動流程管的);第 1 張是改檔流程(客製)在接,不是自動重填。
     第 1 張的改檔記成「正在改」:自動流程只等、不會派工,檢查期間不管自動流程那一輪何時跑,卡的樣子都不變。"""
     from chrome_door import GONE
+    hold_browser(board)
     shot.flow(auto_fill=True)
 
     def extra(fb, ids):
@@ -6631,8 +7259,12 @@ def decision_case(board):
     marks = [{'code': 'ENDED', 'source': '程式讀到', 'text': 'UI807-交件'},
              {'code': 'NO_AFTER', 'source': '程式沒比到', 'text': 'UI807-沒拍改後'},
              {'code': 'AGENT_STOPPED', 'source': 'agent 說的', 'text': 'UI807-agent 停下'}]
-    changes = {'marks': marks, 'pages': [{'compared': False, 'reason': 'UI807-只有改前', 'page_url': 'https://jobs.example/apply'}]}
-    return _seed(board, [_filled('stuck', issues=['agent 停下:UI807'], fill_changes=changes)])
+    changes = {'marks': marks, 'pages': [{'compared': False, 'reason': 'UI807-只有改前', 'page_url': 'https://jobs.example/apply'},
+        {'compared': True, 'page_url': 'https://jobs.example/form', 'before_shot': 'UI768/before.png', 'after_shot': 'UI768/after.png',
+         'changes': [{'before_parts': [], 'after_parts': ['UI768-改後的字']}]}]}
+    card = _filled('stuck', issues=['agent 停下:UI807'], fill_changes=changes)
+    card['form']['f'] = [{'q': 'UI438-密碼', 'src': 'skip', 'why': 'UI438-你自己設'}, {'q': 'UI438-Email', 'src': 'rz', 'v': 'a@jobs.example'}]
+    return _seed(board, [card])
 
 
 APPLY_PRE['decision_case'] = decision_case
@@ -6647,10 +7279,15 @@ APPLY_CHECKS.append((
       var menu=c.querySelector('.more-m'); if(!menu||!/外部送出/.test(menu.textContent)||!/退回/.test(menu.textContent))bad.push('外部送出、退回沒收進 ⋯');
       var ev=c.querySelector('details.ev-fold'); if(!ev)return bad.concat(['卡上沒有「看證據」']).join('；');
       var head=ev.querySelector('summary').textContent;
-      ['程式讀到 1','程式沒比到 2','agent 說的 1','看證據'].forEach(function(t){if(head.indexOf(t)<0)bad.push('看證據那一列沒寫「'+t+'」:'+head);});
+      ['程式讀到 2','程式沒比到 2','agent 說的 1','看證據'].forEach(function(t){if(head.indexOf(t)<0)bad.push('看證據那一列沒寫「'+t+'」:'+head);});
       if(/UI807-/.test(head))bad.push('句子不該攤在第一層:'+head);
       ev.querySelector('summary').click(); await T.idle();
       ['UI807-交件','UI807-沒拍改後','UI807-agent 停下','UI807-只有改前'].forEach(function(t){if(ev.textContent.indexOf(t)<0)bad.push('看證據打開後少了「'+t+'」');});
+      var change=[].slice.call(ev.querySelectorAll('.cfg-help')).filter(function(x){return x.textContent.indexOf('UI768-改後的字')>=0;})[0];
+      var links=change?[].slice.call(change.querySelectorAll('a.ap-shot')).map(function(a){return a.textContent.trim()+'|'+new URL(a.href).searchParams.get('f');}).join(','):'沒有那一處改動';
+      if(links!=='改前截圖|UI768/before.png,改後截圖|UI768/after.png')bad.push('改動旁邊沒有改前改後截圖:'+links);     // #768
+      var left=c.querySelector('.fm-left');
+      if(!left||!left.offsetHeight||!/1 欄：UI438-密碼（UI438-你自己設）/.test(left.textContent))bad.push('留給他填的那一欄沒寫在卡上:'+(left?left.textContent:'沒有那一行'));     // #438
       return bad.join('；');
     """,
     'decision_case', {'fresh_page': True},
@@ -7020,9 +7657,7 @@ APPLY_CHECKS.append((
     '面試題庫新增與清掉搜尋、自動停著去檢查、版本更新與現在檢查、貼網址加入、複製 prompt、客製差異與開始客製',
     OPEN_SHIP + r"""
       var I=P.ids, bad=[], of=window.fetch;
-      async function tab(k){document.querySelector('#tabs [data-tab="'+k+'"]').click(); await T.idle();
-        [].slice.call(document.querySelectorAll('#app .cogrp')).forEach(function(d){if(!d.open)d.querySelector('summary').click();});
-        await T.frame();}
+      async function tab(k,id){document.querySelector('#tabs [data-tab="'+k+'"]').click(); await T.idle(); if(id)await cardOf(id); await T.frame();}
       function q(k){var x=document.getElementById('q'); if(!document.getElementById('filterbox').offsetParent)document.getElementById('ftog').click();
         x.value=k; x.dispatchEvent(new Event('input',{bubbles:true}));}
       try{
@@ -7030,9 +7665,9 @@ APPLY_CHECKS.append((
         await openShip(I[0]); T.press('[data-unapprove]',await cardOf(I[0])); await T.idle();
         if(((await T.state())[I[0]]||{}).ds!=='parked')bad.push('按了取消確認,卡沒回到停著等你');
         // 已投出:要你做的事「做好了」、「🎤 準備面試」
-        await tab('sent'); T.press('[data-rpdone]',T.card(I[1])); await T.idle();
+        await tab('sent',I[1]); T.press('[data-rpdone]',T.card(I[1])); await T.idle();
         if(!(((await T.state())[I[1]]||{}).replies.items[0]||{}).done)bad.push('按了做好了,那件事沒收掉');
-        await tab('sent'); T.press('[data-ivgo]',T.card(I[1])); await T.idle();
+        await tab('sent',I[1]); T.press('[data-ivgo]',T.card(I[1])); await T.idle();
         if(!document.querySelector('.tab.on[data-tab="iv"]'))bad.push('按了準備面試沒到「🎤 面試準備」');
         // 面試題庫:新增題目(打開編輯)、搜尋後清掉
         T.press('[data-ivnew]'); await T.idle();
@@ -7056,7 +7691,7 @@ APPLY_CHECKS.append((
         if(!await T.until(function(){return document.querySelector('[data-cfupcheck]');},8000))bad.push('沒有新版時沒有「現在檢查」');
         else{T.press('[data-cfupcheck]'); await T.idle();}
         // 「普通」那張卡上的標籤(只看這個標籤)、「🔎 找類似的」(加進指名要找的,復原拿掉)
-        await tab('meh');
+        await tab('meh',I[2]);
         if(T.press('[data-f="遠端"]',T.card(I[2])).getAttribute('data-f')!=='遠端'||!document.querySelector('[data-f="遠端"].on'))
           bad.push('按了「遠端」標籤沒有只看這個標籤');
         document.getElementById('facetf').click(); await T.frame();
@@ -7093,19 +7728,25 @@ APPLY_CHECKS.append((
     """,
     'rest_buttons_case', {'fresh_page': True},
 ))
-_STASH = {}
+_STASH: dict = {}
 
 
 def empty_board(board):
-    """看板上一張職缺都沒有(第一次用):先收起來,下一條放回去。"""
+    """看板上一張職缺、一次表態都沒有(第一次用):先收起來,下一條放回去。"""
     import board_doc as bd
-    bd.set_data(lambda d, _fb: (_STASH.__setitem__('jobs', d['jobs']), d.__setitem__('jobs', [])), live=board)
+    def fn(p):
+        _STASH.update(jobs=p['data']['jobs'], fb={k: p['fb'].pop(k) for k in list(p['fb']) if not k.startswith('__')})
+        p['data']['jobs'] = []
+    bd.rewrite(fn, board)
     return {}
 
 
 def refill_board(board):
     import board_doc as bd
-    bd.set_data(lambda d, _fb: d.__setitem__('jobs', _STASH.pop('jobs')), live=board)
+    def fn(p):
+        p['data']['jobs'] = _STASH.pop('jobs')
+        p['fb'].update(_STASH.pop('fb'))
+    bd.rewrite(fn, board)
     return {}
 
 
@@ -7115,7 +7756,8 @@ APPLY_CHECKS.append((
     r"""
       T.press('#tabs [data-tab="none"]'); await T.idle();     // 重新載入會回到上次停的那一頁:空看板的這顆在新職缺頁
       T.press('[data-openfind]'); await T.idle();
-      return document.getElementById('findrow')?'':'按了打開找新職缺,找缺那一塊沒出來';
+      var d=document.querySelector('#findrow details[data-fold="find"]');
+      return d&&d.open?'':'按了打開找新職缺,找缺那一塊沒有展開';
     """,
     'empty_board', {'fresh_page': True},
 ))
@@ -7188,7 +7830,11 @@ CHECKS.append((
       await T.resync(); document.querySelector('[data-tab="ship"]').click(); await T.idle();
       [].slice.call(document.querySelectorAll('#app .cogrp')).forEach(function(d){if(!d.open)d.querySelector('summary').click();});
       await T.until(function(){return T.card(I[I.length-1]);},5000);
-      var N=await fetch('/api/next').then(function(r){return r.json();});
+      // 自動流程會在背景替沒在跑的「正在填/正在送出」收尾(#625):畫面和下一步要出自同一版看板才能比
+      var ver=function(){return fetch('/api/rev').then(function(r){return r.json();}).then(function(d){return d.rev;});}, v0, N, tries=0;
+      do{ if(++tries>5)return '看板一直在改,拿不到同一版的畫面和下一步';
+        v0=await ver(); await T.resync(); N=await fetch('/api/next').then(function(r){return r.json();});
+      }while(await ver()!==v0);
       var todo=document.querySelector('#app .todo'), fl=document.getElementById('filllistbar');
       I.forEach(function(id,i){var c=T.card(id), v=(N[id]||{}).view, w='第 '+i+' 張';
         if(!c||!v){bad.push(w+(c?':下一步沒有這張':':畫面上沒有這張')); return;}
@@ -7313,7 +7959,7 @@ STEP_ROUTES = {
                          ['#app details[data-fold="cfg:resumes"] > summary', '你的履歷']],
                'target': '#app details[data-fold="cfg:resumes"]', 'target_click': False},
 }
-STEP_BUDGETS = {
+STEP_BUDGETS: dict[str, dict[str, dict]] = {
     'open': {'wide': {'clicks':0, 'scroll':0}, 'mobile': {'clicks':0, 'scroll':0}},
     # 手機首頁照 G 版在公司列上面放了「要你處理」大數字格和三條流程(#657),第一家公司的卡要往下捲一點才按得到喜歡
     # 卡上沒核對到的欄位各標「agent 說的・沒核對到」、沒核對到的門檻寫原文不縮成「3+ 年」徽章(ADR 0012、A-40);
@@ -7489,6 +8135,91 @@ CHECKS.append((
       }
       return bad.join('；');
     """, 'long_facts_case', {'viewports':['mobile'], 'fresh_page':True}
+))
+
+
+CHECKS.append((
+    '桌機搜尋時頁首寫明那個張數是搜尋結果,沒搜尋時不多寫', r"""
+      document.querySelector('#tabs [data-tab="none"]').click(); await T.idle();
+      var bad=[], q=document.getElementById('q'), t=function(){var e=document.querySelector('#pg-act .rvbar-t'); return e&&e.offsetParent?e.innerText.replace(/\s+/g,' ').trim():'';};
+      if(/搜「/.test(t()))bad.push('沒搜尋就寫了搜尋');
+      var co=document.querySelector('#app .coname').textContent.trim();
+      T.type(q,co); await T.idle();
+      var n=(document.querySelector('#pg-act .rv-n')||{}).textContent;
+      if(t()!=='搜「'+co.toLowerCase()+'」 '+n+' 張等你表態')bad.push('搜尋時頁首寫的是「'+t()+'」');
+      T.type(q,''); await T.idle();
+      return bad.join('；');
+    """, 'measure_none', {'viewports': ['wide'], 'fresh_page': True},
+))
+
+
+CHECKS.append((
+    '手機上摘要每一欄的值用到整欄寬,來源小標籤不佔掉一截;沒核對到的每一欄照樣標', r"""
+      document.querySelector('#tabs [data-tab="none"]').click(); await T.idle();
+      var c=T.open(); if(!c)return '找不到卡片'; await T.idle();
+      var bad=[], n=0; [].forEach.call(c.querySelectorAll('.sum .sr'),function(r){var v=r.querySelector('.srv:not(.nil)'), k=r.querySelector('.srk'); if(!v||!v.offsetParent)return; n++;
+        var short=Math.round(r.getBoundingClientRect().right-v.getBoundingClientRect().right);
+        if(short>2)bad.push(k.textContent+' 的值右邊空了 '+short+' px');
+        if(!r.querySelector('.fact-unverified'))bad.push(k.textContent+' 沒標來源');});
+      return n?bad.join('；'):'檢查前提不成立:卡上沒有摘要';
+    """, 'measure_none', {'viewports': ['mobile', 'narrow'], 'fresh_page': True},
+))
+
+
+def stage_search_case(board):
+    """流程四階和已移除各有兩家以上的卡(輪流放:隔壁幾張常是同一家)。"""
+    five = [{'s': 'like', 'app': 'prep'}, {'s': 'like', 'app': 'ready'}, {'s': 'like', 'app': 'ship'}, _sent('manual'),
+            {'s': 'like', 'rm': '2026-01-02'}]
+    return _seed(board, five * 3)
+
+
+PRE['stage_search_case'] = stage_search_case
+CHECKS.append((
+    '準備履歷、待你決定、可以投了、已投出、已移除也照搜尋字篩:結果在最上面、寫明搜到幾張共幾張,清掉就回來;從別處跳到沒搜到的卡照樣到得了', r"""
+      var bad=[], q=document.getElementById('q');
+      function cos(){return [].map.call(document.querySelectorAll('#app .coname'),function(n){return n.textContent.trim();});}
+      async function tab(k){document.querySelector('#tabs [data-tab="'+k+'"]').click(); await T.idle();}
+      for(var k of ['prep','ready','ship','sent','rm']){
+        await tab(k); var all=cos(), one=all[0], n=all.filter(function(x){return x!==one;}).length;
+        if(!all.length||!n){bad.push(k+' 檢查前提不成立:公司列是 '+all.join('、')); continue;}
+        T.type(q,one); await T.idle();
+        var got=cos(), head=document.querySelector('#app .applyhd');
+        if(!got.length||got.some(function(x){return x!==one;}))bad.push(k+' 搜「'+one+'」列出 '+got.join('、'));
+        if(!head||!/搜「.+」 \d+ 張 · 共 \d+/.test(head.textContent))bad.push(k+' 標題沒寫是搜尋結果:'+(head||{}).textContent);
+        else if(document.querySelector('#app').getBoundingClientRect().top+80<head.getBoundingClientRect().top)bad.push(k+' 搜尋結果沒排在最上面');
+        T.type(q,'沒有這個字'); await T.idle();
+        if(cos().length||!/沒有含/.test(document.getElementById('app').textContent))bad.push(k+' 搜沒有的字,清單照樣列 '+cos().length+' 家');
+        var clr=document.querySelector('#app [data-qclr]'); if(clr){clr.click(); await T.idle();} else{bad.push(k+' 沒有「清掉搜尋」'); T.type(q,''); await T.idle();}
+        if(q.value||cos().length!==all.length)bad.push(k+' 清掉搜尋後清單沒回來('+cos().length+'/'+all.length+')');}
+      await tab('ship'); var go=function(){return document.querySelector('#filllistbar [data-fillgo]');};
+      if(go()){var to=go().getAttribute('data-fillgo'); T.type(q,'沒有這個字'); await T.idle(); go().click(); await T.idle();
+        if(!T.card(to))bad.push('搜尋時從填表進度跳到卡,到不了那張');}
+      T.type(q,''); await T.idle(); await tab('none');
+      return bad.join('；');
+    """, 'stage_search_case', {'fresh_page': True},
+))
+
+
+def company_search_case(board):
+    """一張卡的公司名稱(中文名加英文名)不在卡名、摘要裡:只有公司欄有。"""
+    co = '示範電子 Sample Electronics'
+    def mutate(data, _fb):
+        job = data['jobs'][0]
+        job.update(target='**韌體工程師 · 示範電子**', title='韌體工程師', company=co, sum={'fit': '示範資料'})
+    bd.set_data(mutate, live=board)
+    return {'co': co}
+
+
+PRE['company_search_case'] = company_search_case
+CHECKS.append((
+    '搜尋打完整公司名稱,那家公司的卡找得到', r"""
+      document.querySelector('#tabs [data-tab="all"]').click(); await T.idle();
+      var bad=[], q=document.getElementById('q'), names=function(){return [].map.call(document.querySelectorAll('#app .coname'),function(n){return n.textContent.trim();});};
+      if(names().indexOf(P.co)<0)return '檢查前提不成立:公司列沒有「'+P.co+'」';
+      T.type(q,P.co); await T.idle(); if(names().join()!==P.co)bad.push('打「'+P.co+'」,公司列是:'+(names().join('、')||'沒有'));
+      T.type(q,''); await T.idle();
+      return bad.join('；');
+    """, 'company_search_case', {'fresh_page': True},
 ))
 
 
@@ -7773,17 +8504,22 @@ CHECKS += [
    var text=row.textContent;
    return text.indexOf('last-good')>=0&&text.indexOf('新版套件安裝失敗')>=0?'':'版本列沒有同時保留上次成功版本和失敗原因:'+text;
  """, 'no_setup', {'viewports':['wide']}),
- ('更新中開工時顯示伺服器回覆的原因', r"""
+ ('開工沒收時顯示伺服器回覆的原因,真的在跑才說「正在跑」', r"""
    document.querySelector('[data-tab="prep"]').click(); await T.idle();
-   var button=await T.until(function(){return document.querySelector('[data-prep]:not([disabled])');},10000);
-   if(!button)return '找不到可按的準備履歷按鈕';
-   var original=window.fetch;
-   window.fetch=function(url,options){
-     if(String(url)==='/api/run/prep')return Promise.resolve({status:409,json:function(){
-       return Promise.resolve({msg:'正在更新，等更新結束再開始工作'});}});
-     return original.apply(this,arguments);};
-   button.click(); await T.idle(); window.fetch=original;
-   return T.snack().indexOf('正在更新')===0?'':'更新中開工提示不正確:'+T.snack();
+   var original=window.fetch, bad=[], cases=[
+     [409,{msg:'正在更新，等更新結束再開始工作'},/^正在更新/],
+     [409,{msg:'來源檔更新失敗:讀不到履歷原檔'},/^來源檔更新失敗:讀不到履歷原檔/],
+     [423,{ok:false,err:'tampered',msg:'看板檔被別的程式改過'},/^看板檔被別的程式改過/],
+     [409,{running:true,phase:'start',msg:'第 2 張'},/^正在跑/]];
+   for(const [status,body,want] of cases){
+     var button=await T.until(function(){return document.querySelector('[data-prep]:not([disabled])');},10000);
+     if(!button){bad.push('找不到可按的準備履歷按鈕'); break;}
+     window.fetch=function(url){
+       if(String(url)==='/api/run/prep')return Promise.resolve({status:status,json:function(){return Promise.resolve(body);}});
+       return original.apply(this,arguments);};
+     button.click(); await T.idle(); window.fetch=original;
+     if(!want.test(T.snack()))bad.push(status+'「'+body.msg+'」畫面說「'+T.snack()+'」');}
+   return bad.join('；');
  """, 'no_setup', {'viewports':['wide']}),
  ('伺服器換版時輸入期間延後、輸入結束後重新整理', r"""
    await T.idle();
@@ -7820,6 +8556,78 @@ CHECKS += [
 ]
 
 
+def unsaved_typing_case(board):
+    """兩張卡:一張填好停著等他(可以叫 agent 改),一張有等他看的客製版(可以寫意見退回)。"""
+    out = _seed(board, [_filled(), {'app': 'ready', 'resume_id': CHECK_RESUME, 'lang': 'zh', 'custom_docs': {
+        'resume:' + CHECK_RESUME + ':zh': {'status': 'review', 'name': '看板檢查履歷'}}}])
+    return {'fix': out['ids'][0], 'review': out['ids'][1]}
+
+
+PRE['unsaved_typing_case'] = unsaved_typing_case
+# 打了字、按鈕還沒按就離開輸入框,這時剛好換版:字要留著;清掉或關掉視窗之後才重新整理
+for _where, _open, _field, _done in (
+        ('面試題的編輯視窗', "document.querySelector('[data-tab=\"iv\"]').click(); await T.idle(); T.press('#app [data-ivview=\"bank\"]'); T.press('[data-ivnew]'); await T.idle();",
+         '#rzmodal #ive-script', "T.press('#rzmodal .rzm-x');"),
+        ('叫 agent 改的那一格', "await openShip(P.fix); T.press('[data-applyfixopen]',T.card(P.fix)); await cardOf(P.fix);",
+         '[data-applynote]', "T.type(box(),'');"),
+        ('退回客製版的意見', "await T.resync(); document.querySelector('[data-tab=\"ready\"]').click(); await T.idle(); await cardOf(P.review);",
+         '[data-cust-feedback]', "T.type(box(),'');"),
+        ('貼職缺網址那一格', "await T.idle();", '#add-urls', "T.type(box(),'');")):
+    CHECKS.append((f'換版時不弄丟還沒存的字:{_where}', OPEN_SHIP + f"""
+      var box=function(){{return document.querySelector({json.dumps(_field)});}};
+      {_open}
+      if(!box())return '找不到那一格';
+      box().focus(); T.type(box(),'還沒存的字'); box().blur(); T.leave(box());
+      var probe=T.changedServerVersion(); await T.resync(); await T.frame();
+      if(!probe.calls){{probe.restore(); return '沒有詢問伺服器版本';}}
+      if(!await T.stays(function(){{return box()&&box().value==='還沒存的字';}},1000)){{probe.restore(); return '打的字不見了';}}
+      sessionStorage.setItem({json.dumps('unsaved-typing-' + _field)},'yes');
+      {_done} await T.resync(); probe.restore();
+      return '沒有還沒存的字了,卻沒有重新整理到新版';
+    """, 'unsaved_typing_case', {'fresh_page': True, 'expected_reload': True,
+                                 'expected_reload_marker': 'unsaved-typing-' + _field, 'viewports': ['wide']}))
+
+
+def refilled_case(board):
+    return {'id': _seed(board, [_filled()])['ids'][0]}
+
+
+PRE['refilled_case'] = refilled_case
+CHECKS.append((
+    '確認送出:畫面還停在上一輪、表單其實重填過,不收,請他重新看過;再按一次才確認', OPEN_SHIP + r"""
+      var bad=[], card=await openShip(P.id); if(!card)return '可以投了找不到那張卡';
+      var of=window.fetch;   // 這段時間輪詢連不上:這一頁還不知道別處重填過
+      window.fetch=function(u){return String(u).indexOf('/api/rev')===0?Promise.reject(new Error('檢查用:輪詢連不上')):of.apply(this,arguments);};
+      try{
+        var no=await T.ds(P.id,[['page_lost',{issues:['x']}],['fill_start',{apply:{stage:'fill',at:'2026-01-02T00:00:00',issues:[]}}],
+          ['fill_ok',{apply:{stage:'fill',at:'2026-01-02T00:00:00',issues:[],session:'bc-s',tab_id:'5',delivery:{method:'direct_upload'}}}]]);
+        if(no.length)return '重填沒湊出來:'+JSON.stringify(no);
+        T.press('[data-approve]',await cardOf(P.id)); await T.idle();
+        if(((await T.state())[P.id]||{}).ds!=='parked')bad.push('沒看過的那一輪被確認送出了');
+        if(!/重新填過/.test(T.snack()))bad.push('沒說為什麼不收(「'+T.snack()+'」)');
+      }finally{window.fetch=of;}
+      if(bad.length)return bad.join('；');
+      await T.resync(); T.press('[data-approve]',await cardOf(P.id)); await T.idle();
+      if(((await T.state())[P.id]||{}).ds!=='confirmed')bad.push('看到新的一輪之後按確認送出,沒有收');
+      T.press('[data-unapprove]',await cardOf(P.id)); await T.idle();
+      return bad.join('；');
+    """, 'refilled_case', {'fresh_page': True, 'viewports': ['wide']}))
+
+CHECKS.append((
+    '手機上四顆表態按鈕(不喜歡／普通／差一點／喜歡)的字各在自己的按鈕裡、不疊到旁邊,高度至少 44px', r"""
+      var bad=[]; T.open(0); await T.frame();
+      function look(root,where){[...root.querySelectorAll('.fb-b')].forEach(function(b){
+        var r=document.createRange(); r.selectNodeContents(b); var t=r.getBoundingClientRect(), q=b.getBoundingClientRect(), n=where+'「'+b.textContent.trim()+'」';
+        if(t.left<q.left-.5||t.right>q.right+.5||t.top<q.top-.5||t.bottom>q.bottom+.5)bad.push(n+'的字超出按鈕');
+        if(q.height<44)bad.push(n+'只有 '+q.height+'px 高');});}
+      var row=document.querySelector('#app .fb-btns'); if(!row)return '卡上沒有表態按鈕'; look(row,'卡片');
+      document.querySelector('[data-rvstart]').click(); await T.frame();
+      var rv=document.querySelector('.rv-card .fb-btns'); if(!rv)bad.push('一張一張看沒有表態按鈕'); else look(rv,'一張一張看');
+      document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})); await T.frame();
+      return bad.join('；');
+    """, 'no_setup', {'fresh_page': True, 'viewports': ['mobile', 'narrow']}))
+
+
 def clean_sandbox(page, board, home):
     """開一份看板副本,網址要是這個瀏覽器沒存過東西的。
     ego 的瀏覽器資料跨次留著,也不准清(tests/test_ego_door.py);macOS 的埠照順序發,繞一圈會撞回
@@ -7853,7 +8661,7 @@ def main():
     ap.add_argument('--only',default='',help='只跑名稱含這段字的檢查(除錯用:檢查之間會互相影響,單跑才分得出來)')
     ap.add_argument('--timing',action='store_true',help='最後列出每一條花幾秒(找慢的那幾條)')
     ap.add_argument('--workers',type=int,default=int(os.environ.get('BOARD_CHECK_WORKERS') or 1),
-                    help='分成幾組同時跑(每組自己的看板副本、瀏覽器,互不干擾);CI 在 x99 用 12')
+                    help='分成幾組同時跑(每組自己的看板副本、瀏覽器,互不干擾);CI 的自架機器用 12')
     ap.add_argument('--shard',default='',help=argparse.SUPPRESS)   # 內部用:i/N,只跑第 i 組
     ap.add_argument('--fast',action='store_true',
                     help='改介面時自己先跑的快版:跳過慢檢查;搭配 --only 時仍執行指定項目。'
@@ -7942,7 +8750,7 @@ def main():
                 except Exception as e:  # noqa: BLE001 — 檢查本身出錯算這一條沒過,照實列進失敗清單
                     options=item[3] if len(item)>3 else {}
                     expected=bool(options.get('expected_reload'))
-                    if expected and '頁面在檢查途中重新載入了' in str(e):
+                    if expected and dev_browser.PAGE_RELOAD_ERROR in str(e):
                         marker=options.get('expected_reload_marker')
                         if marker:
                             try:

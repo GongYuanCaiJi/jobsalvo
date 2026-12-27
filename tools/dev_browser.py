@@ -110,8 +110,9 @@ class Chrome:
             return self.page.evaluate(expr)
         except Exception as error:
             try:
-                self.page.wait_for_load_state('load', timeout=60000)
-                reloaded = self.page.evaluate('performance.timeOrigin') != time_origin
+                reloaded = self.page.wait_for_function(
+                    't => performance.timeOrigin !== t ? "reloaded" : document.readyState === "complete" && "same"',
+                    arg=time_origin, polling=100, timeout=60000).json_value() == 'reloaded'
             except Exception:  # noqa: BLE001 — 載入檢查只是診斷，失敗時保留原檢查錯誤
                 raise error from None
             if reloaded:

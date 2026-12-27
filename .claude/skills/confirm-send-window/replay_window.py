@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""用真程式重演 #739(WindowKept 的反例):第一次確認的計時器到點、apply_run 已經派出去,
-他取消再重新確認;apply_run 帶著第一次確認的編號走到 form_record.start_submit。
+"""用真程式重演 #739(WindowKept 的反例):第一次確認的計時器到點、fill.py 已經派出去,
+他取消再重新確認;fill.py 帶著第一次確認的編號走到 form_record.start_submit。
 修好之後要擋下(卡留在你已確認,等第二次確認自己的計時器);印 REPRODUCED 就是又壞了。
 用法:uv run python .claude/skills/confirm-send-window/replay_window.py   (印 REPRODUCED 或 NOT REPRODUCED)"""
 import os, sys
@@ -28,12 +28,12 @@ def main():
         # 1. 10:00:00 他按確認送出(board_server._event 記 approve.at),queue_send 排 8 秒
         ds.fire(fb, U, 'confirm', approve=fr.approval(fb, U, '10:00:00'))
         first_at, first_id = fb[U]['approve']['at'], fb[U]['approve']['id']
-        # 2. 10:00:08 計時器到點:_send_confirmed 的檢查過了(狀態、at、編號都對),start_run 帶著編號派出 apply_run
+        # 2. 10:00:08 計時器到點:_send_confirmed 的檢查過了(狀態、at、編號都對),start_run 帶著編號派出 fill.py
         assert ds.state(fb[U]) == 'confirmed' and fb[U]['approve']['id'] == first_id
-        # 3. apply_run 還在送出前讀頁(幾秒),他按「取消確認、復原」,馬上又按確認送出(10:00:09)
+        # 3. fill.py 還在送出前讀頁(幾秒),他按「取消確認、復原」,馬上又按確認送出(10:00:09)
         ds.fire(fb, U, 'unconfirm')
         ds.fire(fb, U, 'confirm', approve=fr.approval(fb, U, '10:00:09'))
-        # 4. apply_run 走到鎖內的 start_submit,帶的是派它出來的第一次確認的編號
+        # 4. fill.py 走到鎖內的 start_submit,帶的是派它出來的第一次確認的編號
         problem = fr.start_submit(fb, U, approval_id=first_id)
     sent = problem is None and ds.state(fb[U]) == 'sending'
     if sent:

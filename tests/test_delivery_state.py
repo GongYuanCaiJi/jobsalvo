@@ -365,10 +365,6 @@ class CellEffects(unittest.TestCase):
         self.assertEqual(fb, before)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class BrokenCardsAreCaught(unittest.TestCase):
     """狀態表不准的組合,檢查(problems)每一種都抓得到;以前只測過「對的卡沒有問題」,抓的那一邊一條都沒走過。"""
 
@@ -433,6 +429,15 @@ class BoardSaveCannotForge(unittest.TestCase):
     def test_board_cannot_move_a_card_into_sent(self):
         self.assertEqual(ds.settable({'s': 'like'}, {'s': 'meh', 'app': 'sent', 'ds': 'sent', 'form': {}}), {'s': 'meh'})
         self.assertEqual(ds.settable({'app': 'sent'}, {'app': 'ship'}), {})
+
+    def test_undoing_a_change_to_what_was_sent_brings_back_a_send_without_attachments(self):
+        for event in ('sent_with_wrong', 'resent'):
+            fb = {'u': {'app': 'sent', 'ds': 'sent', 'sent_at': '2026-01-02', 'sent_v': 'zh-one', 'sent_att': []}}
+            before = copy.deepcopy(fb)
+            ds.fire(fb, 'u', event)
+            for slip in ds.slips(before, fb):
+                ds.restore(fb, slip)
+            self.assertEqual(fb['u'].get('sent_att'), [], event)
 
     def test_a_restore_puts_the_state_part_back_whole_or_not_at_all(self):
         fb = {URL: {'app': 'ship', 'ds': 'parked', 'apply': {'tab_id': '1'}, 'rm': None}}

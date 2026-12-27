@@ -14,17 +14,10 @@ import unittest
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 
 # 要擋的詞。每個都要在 GLOSSARY 的某一條 _Avoid_ 裡,GLOSSARY 才是用詞的依據
-WORDS = ('代投',)
+WORDS = ('代投', '母稿', '答案庫', '可投遞夾', '可投遞包')
 
 # 只給開發者跑、不會出現在他面前的工具
 DEV_ONLY = ('tools/board_check*.py', 'tools/realdata_check.py')
-
-# 可以留著的:(檔案, 字串裡的一段, 為什麼)
-ALLOWED = ()
-
-
-def _allowed(path, text):
-    return any(path == f and part in text for f, part, _ in ALLOWED)
 
 
 def _docstrings(tree):
@@ -48,10 +41,16 @@ def _help_strings(tree):
     return out
 
 
+def _stored_codes(tree):
+    """FROM_… = '…':存在看板資料裡的回報來源代號,畫面上顯示時換成新的叫法。"""
+    return {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Assign)
+            and all(isinstance(t, ast.Name) and t.id.startswith('FROM_') for t in node.targets)}
+
+
 def python_strings(path):
     with open(path, encoding='utf-8') as f:
         tree = ast.parse(f.read())
-    skip = _docstrings(tree) | _help_strings(tree)
+    skip = _docstrings(tree) | _help_strings(tree) | _stored_codes(tree)
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in skip:
             yield node.lineno, node.value
@@ -108,7 +107,7 @@ def hits():
     for path in [os.path.join(ROOT, 'README.md')] + sorted(glob.glob(os.path.join(ROOT, 'docs', '*.md'))):
         for n, text in doc_lines(path):
             found += [(rel(path), n, w, text.strip()) for w in WORDS if w in text]
-    return [h for h in found if not _allowed(h[0], h[3])]
+    return found
 
 
 class ScreenWords(unittest.TestCase):
@@ -122,18 +121,6 @@ class ScreenWords(unittest.TestCase):
         bad = hits()
         self.assertEqual(bad, [], '畫面文字用了 GLOSSARY 要避免的詞:\n' + '\n'.join(
             f'{p}:{n} 「{w}」 {t[:80]}' for p, n, w, t in bad))
-
-    def test_every_allowed_entry_still_matches_something(self):
-        # 改掉之後就從清單拿掉,不留一條永遠用不到的豁免
-        dev = {p for pat in DEV_ONLY for p in glob.glob(os.path.join(ROOT, pat))}
-        texts = {}
-        for path in glob.glob(os.path.join(ROOT, 'tools', '*.py')):
-            if path not in dev:
-                texts[rel(path)] = [t for _, t in python_strings(path)]
-        for f, part, why in ALLOWED:
-            with self.subTest(file=f, part=part):
-                self.assertTrue(any(part in t and any(w in t for w in WORDS) for t in texts.get(f, [])),
-                                f'{f} 已經沒有「{part}」這句({why}),從 ALLOWED 拿掉')
 
 
 if __name__ == '__main__':

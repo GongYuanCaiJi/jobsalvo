@@ -119,7 +119,7 @@ BuildFails ==
   /\ UNCHANGED <<now, card, seen, tried, pending, pendingAt, progress, status, job, pc, snap, pl, ok, restarts, ghost>>
 
 -----------------------------------------------------------------------------
-(* 這張的填表子行程(apply_run)。 *)
+(* 這張的填表子行程(fill.py)。 *)
 Go(ev) == <<dsv, ev>> \in DOMAIN Cell /\ dsv' \in Cell[<<dsv, ev>>]
 NextAt == at < MaxAt /\ at' = at + 1
 
@@ -146,7 +146,7 @@ JobKilled ==
   /\ job = "started" /\ job' = "none"
   /\ UNCHANGED <<now, card, seen, tried, pending, pendingAt, progress, status, build, rc, pc, snap, pl, ok, restarts, ghost>>
 
-(* apply_run.settle(Pilot._settle 在看板鎖裡做):正在填、那一輪卻不在跑 → run_failed,apply.at 換成現在。 *)
+(* delivery_core.settle(Pilot._settle 在看板鎖裡做):正在填、那一輪卻不在跑 → fill_bad,apply.at 換成現在。 *)
 Settle ==
   /\ dsv = "running" /\ app = "ship" /\ job = "none"
   /\ \E ev \in {"fill_bad", "fill_nopage"} : Go(ev)

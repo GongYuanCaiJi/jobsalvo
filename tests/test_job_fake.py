@@ -31,6 +31,16 @@ class _FakeBoard(unittest.TestCase):
 
 
 class JobFakeLimitTest(_FakeBoard):
+    def test_progress_on_a_copy_counts_the_cards_he_asked_for(self):
+        """副本不連外查信,可是「只查這張」「跑幾張」要跟真的看板算同一批卡(#525)。"""
+        self._set('sent')
+        environ = mock.patch.dict(os.environ, {'REPLY_TMP': self.dir})
+        for extra, wanted in ((['--url', self.ids[1]], 1), (['--limit', '2'], 2)):
+            with environ, mock.patch('sys.argv', ['job_fake.py', '--kind', 'replies', '--board', self.board, *extra]):
+                job_fake.main()
+            with open(os.path.join(self.dir, 'reply_status.json'), encoding='utf-8') as status:
+                self.assertEqual(json.load(status)['n'], wanted, extra)
+
     def test_board_copy_reports_nothing_when_no_profile_is_behind(self):
         import sync
         slot = sync.Slot('platform.example', 'zh', 'one', 'https://platform.example/r/one')
@@ -60,7 +70,7 @@ class JobFakeLimitTest(_FakeBoard):
 
     def test_fill_honors_limit_and_leaves_form_and_delivery(self):
         self._set('ship')
-        job_fake.apply(self.board, self.dir, 0, 'fill', '', limit=1)
+        job_fake.apply(self.board, self.dir, 0, 'fill', [], limit=1)
         fb = self._fb()
         filled = [i for i in self.ids if (fb.get(i) or {}).get('apply')]
         self.assertEqual(len(filled), 1)
@@ -70,7 +80,7 @@ class JobFakeLimitTest(_FakeBoard):
 
     def test_prep_one_card_only(self):
         self._set('prep')
-        job_fake.prep(self.board, self.dir, 0, url=self.ids[1])
+        job_fake.prep(self.board, self.dir, 0, urls=[self.ids[1]])
         fb = self._fb()
         self.assertEqual(fb[self.ids[1]]['app'], 'ready')
         self.assertEqual(fb[self.ids[0]]['app'], 'prep')
@@ -90,14 +100,14 @@ class JobFakeMatchesFill(_FakeBoard):
         import form_record as fr
         self._set('ship')
         u = self.ids[0]
-        job_fake.apply(self.board, self.dir, 0, 'fill', u)
+        job_fake.apply(self.board, self.dir, 0, 'fill', [u])
         fb = self._fb()
         self.assertEqual(fr.validate(fb, list(fb)), [])
         self.assertEqual(fr.approval_problem(fb, u, fr.board_status(self.board)), '還沒確認送出')
         import delivery_state as ds
         bd.set_fb(lambda f: ds.fire(f, u, 'confirm', approve={'snap': fr.snapshot(f, u)}), live=self.board)
         self.assertIsNone(fr.approval_problem(self._fb(), u, fr.board_status(self.board)))
-        job_fake.apply(self.board, self.dir, 0, 'submit', '')
+        job_fake.apply(self.board, self.dir, 0, 'submit', [])
         m = self._fb()[u]
         self.assertEqual(m['app'], 'sent')
         self.assertTrue(m['form']['lock'])
@@ -110,7 +120,7 @@ class JobFakeMatchesFill(_FakeBoard):
         u = self.ids[0]
         bd.set_fb(lambda f: f[u].update(form={'plat': 'x', 'f': [], 'at': '2000-01-01'},
                                         approve={'snap': {}}), live=self.board)
-        job_fake.apply(self.board, self.dir, 0, 'fill', u)
+        job_fake.apply(self.board, self.dir, 0, 'fill', [u])
         m = self._fb()[u]
         self.assertNotIn('approve', m)
         self.assertEqual(m['form']['at'], datetime.date.today().isoformat())

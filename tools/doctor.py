@@ -22,7 +22,7 @@ RUNTIMES = {
     'command-code': ('command-code', 'Command Code', '安裝 Command Code,並確認它在 PATH 裡。', ''),
 }
 
-# 程式會呼叫、但環境檢查不用查的外部指令,寫明為什麼(tests/test_doctor_coverage.py 會對:
+# 程式會呼叫、但環境檢查不用查的外部指令,寫明為什麼(tests/test_doctor.py 會對:
 # 程式裡新呼叫了一個外部指令,既不是下面檢查的那幾項、也不在這張表,CI 就失敗)
 NOT_CHECKED = {
     'ps': 'macOS 內建',

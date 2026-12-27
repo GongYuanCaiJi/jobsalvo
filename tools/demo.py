@@ -44,9 +44,16 @@ def jobs():
                 'posted_src': board,
                 'source_platform': 'board-x.example' if n == 10 else 'board-y.example' if n == 11 else '',
             })
-            crowd = {1: '兩週內 0~5 人', 4: '45 人', 6: '200 人以上', 8: '還沒幾人'}.get(n)
+            crowd = {1: 5, 3: '沒有上限', 4: 45, 12: '兩週內 0~5 人'}.get(n)   # 前三種是找缺 agent 交的;最後一種是舊卡的頁面原文
             if crowd:   # 職缺頁公開的應徵人數(示範資料)
                 out[-1].update(applicants=crowd, applicants_at=today.isoformat())
+            if n > 9:   # 「更多條件」用的分類:前幾張像舊卡,沒有這份
+                facets = {'salary_month': 40000 + n * 5000, 'experience': [f'{2 + n % 4}年以上'], 'education': [['大學以上', '不拘'][n % 2]],
+                          'location': [['台北市', '新竹市', '台中市'][n % 3]], 'workplace': [['遠端', '混合', '現場'][n % 3]],
+                          'employment': [['全職', '約聘'][n % 2]]}
+                out[-1].update(facets=facets, facet_sources=dict.fromkeys(facets, 'agent'), facet_cites={
+                    k: {'claim': '(示範)', 'raw': f'(示範)這份工作{v[0]}', 'state': '程式核對過', 'marks': []}
+                    for k, v in facets.items() if k in ('education', 'location', 'workplace', 'employment')})
             if n == 2:   # 找缺時設了薪資條件、職缺頁沒寫薪資(示範資料)
                 out[-1]['terms_unknown'] = ['薪資']
             if n == 1:   # 判斷那一段看出來的幽靈職缺(示範卡片上的標記)

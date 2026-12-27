@@ -114,9 +114,7 @@ class OtherFlows(EvidenceTests):
         board_path = self.board_file([{'id': 'https://ex.test/job/1', 'target': 'Engineer · Acme'}])
         out = os.path.join(self.home, 'suggest.json')
         a, b = agent_writes(lambda of: {out: {'categories': [{'name': '後端'}]}})
-        # 指示照常組不起來(suggest_cats.prompt 叫了 prefs 裡沒有的 title_of,另案);這裡只看證據放哪
         with a, b, patch.object(suggest_cats, 'SP', self.home), patch.object(suggest_cats.jobrun, 'write'), \
-             patch.object(suggest_cats, 'prompt', return_value='幫他分類'), \
              patch('sys.argv', ['suggest_cats.py', '--board', board_path]):
             suggest_cats.main()
         home = evidence.flow_dir('suggest_cats')

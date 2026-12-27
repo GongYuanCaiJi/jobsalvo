@@ -10,7 +10,7 @@ Chrome 沒連的檢查都一樣)。
 
   準備區有新卡        → 跑準備區(cut_tailor)
   待你決定、驗收過了  → 推到可投遞(跟「🚀 全部變成可投遞」同一條規則;被擋的留著、原因寫在卡上)
-  可投遞、還沒填過    → 讓 agent 填這一張(一次一張,停在送出前)
+  可投遞、還沒填過    → 讓 agent 填(一次幾張照「同時填幾張」、不超過停著的頁上限,停在送出前)
   回報按了處理好了    → 那張沒填成、卡住、頁不見的接著重填(next_step.handed,同一則只接一次)
   送出結果不明        → 送出一小時後查應徵進度查這一張:查到證據改已投出,查完沒有改成要重填
   填好了、答案又改過  → 他停手一分鐘後,叫回填這張的 agent 照新答案重打(一次一張)
@@ -25,7 +25,7 @@ Chrome 沒連的檢查都一樣)。
     不拿舊的驗收結果放行。
 狀態記在標記的 __auto__(跟看板同一份檔,手機電腦都看得到,流水帳查得到)。
 """
-import copy, datetime, json, threading, time
+import datetime, json, threading, time
 
 import board_doc as bd
 import jobrun
@@ -61,7 +61,7 @@ def plan(data, fb, *, running, build=None, now=None, cfg=None, real=True, replie
     replies_last:上一輪查應徵進度的狀態(phase、finished_at/t0),沒跑成的當天要不要再試看它。
     add_waiting、add_last:貼網址加入上次 agent 都不能用、存著還沒寫卡片的張數,和上一輪的狀態。
     回傳 {'init':第一次的 __auto__ 或 None, 'seen':{id: 幾點看到它進待你決定}, 'advance':[ids], 'build': 要不要補建一輪,
-          'prep': 'all'|[id]|None, 'fix': id|None, 'fill': id|None, 'unsure': 送出結果不明要查的那一張|None, 'replies': bool, 'replies_retry': bool, 'add': bool, 'tried':[key],
+          'prep': 'all'|[ids]|None, 'fix': id|None, 'fill': [ids], 'unsure': 送出結果不明要查的那一張|None, 'replies': bool, 'replies_retry': bool, 'add': bool, 'tried':[key],
           'rf':{id: {sig, since}} 新看到的待重打, 'wait': 幾秒後再看一次(等他停手)|None}。"""
     cfg = cfg or flow()
     now = now or datetime.datetime.now()
@@ -76,13 +76,14 @@ def plan(data, fb, *, running, build=None, now=None, cfg=None, real=True, replie
     def live(i):
         return i in jobs and ds.app_of(fb.get(i)) != 'rm'
 
-    out = {'init': None, 'seen': {}, 'advance': [], 'build': False, 'prep': None, 'fix': None, 'fill': None, 'unsure': None,
+    out = {'init': None, 'seen': {}, 'advance': [], 'build': False, 'prep': None, 'fix': None, 'fill': [], 'unsure': None,
            'customize': None, 'accept': [],
            'replies': False, 'replies_retry': False, 'add': False,
            'tried': [], 'rf': {}, 'wait': None}
-    # 貼網址加入上次 agent 都不能用、存著還沒寫的:隔一小時自己接著寫(是他自己貼的,不管自動流程開沒開)
+    # 貼網址加入上次 agent 都不能用、做到一半當掉,存著還沒寫的:隔一小時自己接著寫(是他自己貼的,不管自動流程開沒開);
+    # 他自己按停止的不接,等他下次再貼一起寫
     last = add_last or {}
-    out['add'] = bool(add_waiting) and not running.get('add') and \
+    out['add'] = bool(add_waiting) and not running.get('add') and last.get('phase') != 'stopped' and \
         now.timestamp() - (last.get('finished_at') or last.get('t0') or 0) >= ADD_RETRY_GAP
     if auto is None:
         # 第一次:當下已經在流程裡的卡記成 backlog,之後不碰
@@ -117,10 +118,9 @@ def plan(data, fb, *, running, build=None, now=None, cfg=None, real=True, replie
         todo = [i for i in jobs if does(i) == 'prep']
         if todo:
             others = [i for i in jobs if stage(i) == 'prep' and live(i) and i not in todo]
-            # 準備區只有這幾張:一輪跑完(cut_tailor 一次判一批最省);混著 backlog 或失敗過的:一次只跑一張
-            batch = todo if not others else todo[:1]
-            out['prep'] = 'all' if not others else batch
-            out['tried'] += ['prep:' + i for i in batch]
+            # 要自動準備的一輪跑完(cut_tailor 一次判一批最省);混著他沒交給自動的、失敗過的,就只點名這幾張(#724)
+            out['prep'] = 'all' if not others else todo
+            out['tried'] += ['prep:' + i for i in todo]
 
     # 幫你填表和查應徵進度都用 agent 的 Chrome,一邊收尾會把 Chrome 關掉:一次只排一件
     chrome_busy = any(running.get(k) for k in jobrun.BROWSER_JOBS)
@@ -156,19 +156,28 @@ def plan(data, fb, *, running, build=None, now=None, cfg=None, real=True, replie
                 out['build'] = True
 
     if cfg.get('auto_fill') and not chrome_busy and not out['fix']:
-        # 填哪一張只照下一步(next_step 的 auto):卡上寫「排隊中、會自動重填」的就是這幾張,停著的頁上限也在那裡算
+        # 填哪一張只照下一步(next_step 的 auto):卡上寫「排隊中、會自動重填」的就是這幾張;這一輪還放得下幾張在這裡算
+        import fill
+        cap = next_step.fill_cap(cfg)
+        room = cap - sum(ds.held(fb, i, j) for i, j in jobs.items()) if cap else len(jobs)
         for i, x in nexts.items():
-            if (x['auto'] or {}).get('do') == 'fill':
-                out['fill'] = i
-                out['tried'].append(x['auto']['mark'])
+            if len(out['fill']) >= fill.parallel(cfg):
                 break
+            if does(i) != 'fill':
+                continue
+            if not ds.held(fb, i, jobs[i]):      # 已經停著、要重填的不多佔一頁
+                if room <= 0:
+                    continue
+                room -= 1
+            out['fill'].append(i)
+            out['tried'].append(x['auto']['mark'])
 
     today = now.date().isoformat()
     retry = auto.get('replies_retry') if isinstance(auto.get('replies_retry'), dict) else {}
-    last = replies_last or {}
+    last = jobrun.whole_round(replies_last or {})
     ended = last.get('finished_at') or last.get('t0')
-    # 今天排程那一輪沒跑成、今天還會再試(沒試滿 REPLY_RETRY_MAX 次):送出結果不明的卡交給那一輪一起查,不另外排
-    # (單查一張會蓋掉那一輪的結果,看起來像跑成了,其他卡今天就不再試)。試滿了就照常單查
+    # 今天排程那一輪沒跑成、今天還會再試(沒試滿 REPLY_RETRY_MAX 次):送出結果不明的卡交給那一輪一起查,不另外排。
+    # 試滿了就照常單查
     retry_left = (auto.get('replies_day') == today and last.get('phase') in ('failed', 'died')
                   and isinstance(ended, (int, float))
                   and datetime.datetime.fromtimestamp(ended).date() == now.date()
@@ -248,7 +257,7 @@ class Pilot:
             # 同一句還沒處理前再報只加次數,不會每分鐘洗版。看板被繞過改過的寫不進回報(頁面已經在講),不報
             if self.report and not isinstance(e, bd.Tampered):
                 self.report('自動流程', CRASH + f'{type(e).__name__}: {str(e)[:160]}',
-                            need='下一次存檔或每分鐘會再試;一直出現就重開看板伺服器')
+                            need='下一次存檔或每分鐘會再試;一直出現就重開看板伺服器', info=True)
             return
         if recheck and self.report:
             # 之前那幾則講的是已經不在的問題(多半是程式改版前的錯)
@@ -298,18 +307,19 @@ class Pilot:
         return list(got)
 
     def _settle(self, fb):
-        """卡停在正在填、正在送出,那一輪卻已經不在跑(被停止、當掉):照狀態表收尾(delivery_core.settle)。
-        在看板鎖裡再看一次有沒有在跑:剛開跑的那一輪先寫了進度才動卡,不會被當成停掉的。"""
+        """卡停在正在填、正在送出、正在客製,那一輪卻已經不在跑(被停止、當掉):收尾(delivery_core、customize 的 settle_board)。"""
+        import customize
         import delivery_core
-        if not any(ds.state(m) in ds.WORKING for k, m in fb.items() if isinstance(m, dict) and not k.startswith('__')):
+        filling = any(ds.state(m) in ds.WORKING for k, m in fb.items() if isinstance(m, dict) and not k.startswith('__'))
+        tailoring = customize.working(fb)
+        if filling:
+            delivery_core.settle_board(self.state, lambda: self.run_status('apply'))
+        if tailoring:
+            customize.settle_board(self.state, lambda: self.run_status('customize'))
+        if not filling and not tailoring:
             return
-
-        def mut(d):
-            st = self.run_status('apply') or {}
-            delivery_core.settle(d, (st.get('url') or '*') if st.get('running') else None)
-            fb.clear()
-            fb.update(copy.deepcopy(d))
-        bd.set_fb(mut, live=self.state, by='autopilot')
+        fb.clear()
+        fb.update(json.loads(bd.load(self.state)['fb']))
 
     def _resolve_fill_pending(self, fb):
         """每輪 plan 前查上次留下的填表記號:有進度證據就保留 tried,否則放回可派狀態。"""
@@ -340,7 +350,7 @@ class Pilot:
                     except (TypeError, ValueError):
                         started_at, reserved_at = 0, float('inf')
                     run_evidence = (status.get('stage') == 'fill' and started_at >= reserved_at
-                                    and (status.get('url') == url or url in result_urls))
+                                    and (url in jobrun.named(status) or url in result_urls))
                     apply = card.get('apply') if isinstance(card.get('apply'), dict) else {}
                     tail = mark[len('fill:' + url + ':'):]
                     current_at = str(apply.get('at') or 'new')
@@ -396,34 +406,31 @@ class Pilot:
                   add_waiting=add_job.waiting() if self.is_real() else 0, add_last=status['add'])
         self.last = {'plan': {k: v for k, v in pl.items() if k != 'init'}, 't': time.time()}
         started = {}
-        reserved_fill = None
+        reserved = []                                     # 這一輪先記下的填表記號:(哪張, 記號)
         if pl['prep']:
-            started['prep'] = self.start_run('prep', {} if pl['prep'] == 'all' else {'url': pl['prep'][0]})
+            started['prep'] = self.start_run('prep', {} if pl['prep'] == 'all' else {'urls': pl['prep']})
         if pl['fix']:
             started['fix'] = self.start_run('apply', {'stage': 'fix', 'url': pl['fix']})
         elif pl['fill']:
-            mark = next((k for k in pl['tried'] if k.startswith('fill:' + pl['fill'] + ':')), None)
             # 先在同一次改寫記 tried 和 pending;派工結果交給進度檔或下一輪定案。
-            if mark is not None:
-                reserved = []
+            def reserve(parts):
+                auto = parts['fb'].get(KEY)
+                if not isinstance(auto, dict):
+                    return bd.SKIP
+                tried = list(auto.get('tried') or [])
+                marks = [k for k in pl['tried'] if k.startswith('fill:')]        # plan 照同一個順序放的
+                free = [(i, k) for i, k in zip(pl['fill'], marks) if k not in tried]
+                if not free:
+                    return bd.SKIP
+                pending = auto.get('pending') if isinstance(auto.get('pending'), dict) else {}
+                auto['tried'] = (tried + [k for _i, k in free])[-500:]
+                auto['pending'] = dict(pending, **{k: time.time() for _i, k in free})
+                reserved.extend(free)
 
-                def reserve(parts):
-                    auto = parts['fb'].get(KEY)
-                    if not isinstance(auto, dict):
-                        return bd.SKIP
-                    tried = list(auto.get('tried') or [])
-                    if mark in tried:
-                        return bd.SKIP
-                    auto['tried'] = (tried + [mark])[-500:]
-                    pending = auto.get('pending') if isinstance(auto.get('pending'), dict) else {}
-                    pending[mark] = time.time()
-                    auto['pending'] = pending
-                    reserved.append(True)
-
-                bd.rewrite(reserve, live=bd.target(self.state), by='autopilot')
-                if reserved:
-                    reserved_fill = mark
-                    started['fill'] = self.start_run('apply', {'stage': 'fill', 'url': pl['fill']})
+            bd.rewrite(reserve, live=bd.target(self.state), by='autopilot')
+            urls = [i for i, _k in reserved]
+            if urls:
+                started['fill'] = self.start_run('apply', {'stage': 'fill', **({'urls': urls} if urls[1:] else {'url': urls[0]})})
         if pl['unsure']:
             started['unsure'] = self.start_run('replies', {'url': pl['unsure']})
         elif pl['replies']:
@@ -461,7 +468,8 @@ class Pilot:
             seen.update(pl['seen'])
             a['seen'] = {i: g for i, g in seen.items() if (f.get(i) or {}).get('app') == 'ready'}
             # 只有真的發動了才算「試過」;沒發動(Chrome 沒連、另一輪在跑)下一次再來
-            done = [k for k in pl['tried'] if k != reserved_fill and
+            held_marks = [k for _i, k in reserved]
+            done = [k for k in pl['tried'] if k not in held_marks and
                     ((k.startswith('adv:') and k[4:] in advance)
                      or (not k.startswith('adv:') and ok.get(k.split(':', 1)[0])))]
             rf = dict(a.get('rf') or {})
@@ -472,15 +480,9 @@ class Pilot:
             a['rf'] = {i: v for i, v in rf.items() if (f.get(i) or {}).get('app') == 'ship' and next_step.fix_sig(f, i)}
             a['tried'] = (list(a.get('tried') or []) + done)[-500:]
             pending = a.get('pending') if isinstance(a.get('pending'), dict) else {}
-            if reserved_fill and ok.get('fill'):
-                pending.pop(reserved_fill, None)
-            elif reserved_fill and started.get('fill', (None,))[0] != 200:
-                pending.pop(reserved_fill, None)
-                tried = list(a.get('tried') or [])
-                if reserved_fill in tried:
-                    tried.remove(reserved_fill)
-                a['tried'] = tried
-            a['pending'] = pending
+            a['pending'] = {k: v for k, v in pending.items() if k not in held_marks}
+            if not ok.get('fill'):
+                a['tried'] = [k for k in a['tried'] if k not in held_marks]
             if ok.get('replies'):
                 a['replies_day'] = today
                 # 當天第幾次再試:看板那一列照這個寫「還會再試」或「今天不再試了」
@@ -504,7 +506,7 @@ class Pilot:
             agent_report.resolve(None, 'agent 的瀏覽器準備好了,自動的步驟接著跑', live=self.state, src='自動流程')
         if need_browser and self.report and not was_blocked:
             # 只講一次:連上之前不會每一分鐘都再講
-            self.report('自動流程', '要讓 agent 填表或查回音,但 agent 的瀏覽器(ego)沒準備好,自動的這幾步先停著',
+            self.report('自動流程', '要讓 agent 填表或查應徵進度,但 agent 的瀏覽器(ego)沒準備好,自動的這幾步先停著',
                         need='到「⚙ 設定 → 🤖 Agent 與瀏覽器」按「連接」')
         if pl['build'] and self.build:
             # 準備區跑完是 cut_tailor 直接寫檔推進待你決定,不經過存檔,伺服器不會自己建;這裡補一輪

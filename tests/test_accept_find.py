@@ -14,9 +14,10 @@ from unittest import mock
 
 import acceptance_expect as E
 import acceptance_inputs as I
-from acceptance_home import Home
+from acceptance_home import Home, openable
 from fake_browser import FakeBrowser, Script
 import add_job
+import agent_report
 import config as cf
 import delivery_state
 import find
@@ -106,11 +107,11 @@ class FindCase(unittest.TestCase):
             os.remove(os.path.join(cf.RESEARCH, find.TURNED))
 
     def card(self, url=URL):
-        return self.home.jobs().get(url)
+        return openable(self, self.home.jobs().get(url), self.home.board, url)
 
     def research(self):
         import board_doc
-        return board_doc.load(self.home.board)['data'].get('research') or []
+        return openable(self, board_doc.load(self.home.board)['data'].get('research') or [], self.home.board)
 
 
 class ReadTest(FindCase):
@@ -453,6 +454,25 @@ class SalaryTest(FindCase):
                 expect(self, 'J-23', (card is not None, card.get('terms_unknown'), history.get('terms_missed')), (True, None, {}), case)
 
 
+class FacetTest(FindCase):
+    """看板「更多條件」用的值(#457):每張都記,不看這輪設了哪些條件;引的字一字不差在頁上才收,沒核對到的不收、照列。"""
+
+    def test_only_values_whose_quote_is_on_the_page_become_filters(self):
+        words = ('台北市', '每週進辦公室兩天', '大學畢業', 'Full-time', '3 年經驗')
+
+        def rows(m):
+            return [row(m, URL, area=m.cite('台北市', text='台北市'), mode=m.cite(words[1], text='每週進辦公室兩天'), mode_kind='混合',
+                        edu=m.cite('大學畢業', text='大學'), edu_kind='大學以上', emp=m.cite('台北市', text='Full-time'), emp_kind='全職',
+                        bar=m.cite(words[4], text=words[4]), exp_years='3')]
+        browser = FakeBrowser(search(URL), judge(rows), fetched={URL: fetched(URL, 'ok', (*PARTS, *words))})
+        find.main(['--board', self.home.board, '--mode', 'both'], browser=browser)
+        card = self.card()
+        self.assertEqual(card['facets'], {'experience': ['3年以上'], 'location': ['台北市'], 'workplace': ['混合'], 'education': ['大學以上']})
+        self.assertEqual({k: v['state'] for k, v in card['facet_cites'].items()},
+                         {'location': '程式核對過', 'workplace': '程式核對過', 'education': '程式核對過', 'employment': '沒核對到'})
+        self.assertEqual(card['facet_cites']['workplace']['raw'], '每週進辦公室兩天')
+
+
 class GoneTest(FindCase):
     """J-24:這一輪丟掉的每一張都照列在每輪紀錄,看板逐張列出:哪一條規則或 agent 怎麼說、程式讀到的那一頁的截圖、
     核對過的刊登日與人數;判過不送的,列出當初那一輪 agent 的話與截圖。"""
@@ -646,6 +666,13 @@ class RowIssueTest(FindCase):
 
 class JudgeRowTest(FindCase):
     """J-17、J-21:留不留、分數、理由、分類、角度、履歷、風險照列標 agent 說的;風險引句核對到才標程式讀到;可能重貼的舊卡只由程式比。"""
+
+    def test_the_chance_the_agent_gives_is_kept_only_as_a_number_from_1_to_5(self):
+        """錄取機會跟對味分數一樣是 agent 的判斷:1–5 才記,沒交或寫別的照樣成卡、不記(J-21、#785)。"""
+        for said, want in (('2', 2), ('9', None), ('很高', None), (None, None)):
+            self.fresh()
+            self.go(search(URL), judge(lambda m, said=said: [row(m, URL, **({'odds': said} if said else {}))]), reads={URL: 'ok'})
+            expect(self, 'J-21', (self.card()['src']['fit'], self.card()['src'].get('odds')), (4, want), said)
 
     def test_judgement_cells_are_recorded_as_the_agent_said(self):
         old = {'id': 'https://jobs.example/jobs/old', 'target': f'{TITLE} - {COMPANY}', 'title': TITLE, 'company': COMPANY}
@@ -1072,6 +1099,7 @@ class WholeRoundTest(RoundCase):
                        'pick_why': '英文職缺'},
             'deadline': '2026-12-01', 'posted_at': '2026-11-01', 'posted_src': 'Posted 2026-11-01',
             'status': 'Apply by', 'applicants': 12, 'applicants_at': today, 'applicants_log': [[today, 12]],
+            'facets': {'salary_month': 100000}, 'facet_sources': {'salary_month': 'agent'},     # 看板篩選用;年資這一輪沒交
             'like': 100})       # 有新卡才重算看板的喜好分數(prefs.refresh_like)
         expect(self, 'J-20', (re.fullmatch(r'\d{4}-\d\d-\d\d \d\d:\d\d', stamp) is not None, today == stamp[:10]), (True, True))
 
@@ -1080,11 +1108,15 @@ class WholeRoundTest(RoundCase):
         clocks = [status.pop(key) for status in (*seen.values(), final) for key in ('t0', 'at')] + [final.pop('finished_at')]
         took = final.pop('took')
         expect(self, 'J-18', 0 <= took <= clocks[5] - clocks[4], True)
-        expect(self, 'J-20', (seen, final, code), ({'search': dict(running, phase='start'),
+        expect(self, 'J-20', (seen, final, code), ({'search': dict(running, phase='agent'),
                                                     'judge': dict(running, phase='agent', step='核對 agent 引的職缺頁原文')},
                                                    dict(running, phase='done', added=1, dropped=0, dropped_by={}, msg='', found=1, over=0,
                                                         notes=('往後端找' + 'x' * 600)[:600], timeup=False), 0))
         expect(self, 'J-20', clocks[0] == clocks[2] == clocks[4] <= clocks[1] <= clocks[3] <= clocks[5], True)
+        import board_doc
+        data = board_doc.load(self.home.board)['data']       # 每一次派出去的 agent、判斷這張卡的那一輪,看板都打得開(#784)
+        expect(self, 'J-20', (len(data['research'][-1]['rounds']), data['jobs'][-1]['src']['rounds'][-1]),
+               (len(browser.prompts), data['research'][-1]['rounds'][-1]))
         history = self.research()
         expect(self, 'J-23', (len(history), history[-1]), (10, {
             'round': stamp, 'mode': 'dir', 'direction': '機器人', 'judged': 1, 'dropped': {}, 'gone': [], 'terms_missed': {},
@@ -1292,6 +1324,28 @@ class PreferenceTest(FindCase):
         expect(self, 'J-19', ('不要外包' in text, '可以外包' in text, '不愛外包' in text), (True, False, True))
         expect(self, 'J-19', '外包' in browser.prompts[-1], True)
 
+    def test_new_cards_are_on_the_board_before_the_note_is_organized(self):
+        """整理偏好要半小時以上,而且判斷不讀它:新卡先進看板,筆記之後照樣整理(#845)。"""
+        import board_doc
+        import prefs
+        old = {'id': 'https://jobs.example/jobs/old', 'target': 'Old', 'title': 'Old', 'company': 'Old Co'}
+        self.home.write_board([old])
+        board_doc.set_fb(lambda fb: fb.setdefault(old['id'], {}).update(s='dislike', w='外包'), live=self.home.board)
+        during = {}
+
+        def look(_browser):
+            during.update(self.home.status_file('converge'), card=self.card() is not None)
+            return ''
+        self.go(search(URL), judge(lambda m: [row(m, URL)]),
+                Script((('tool', look),), {'note': f'{prefs.NOTE_CUSTOM}\n{prefs.NOTE_AGENT}\n- 不愛外包\n',
+                                           'cards': [{'card': old['id'], 'hypothesis': '- 不愛外包'}]}), reads={URL: 'ok'})
+        expect(self, 'J-19', (during['card'], during['phase'], during['step']),
+               (True, 'agent', '1 張已進「新職缺」，正在整理新表態偏好'))
+        with open(cf.PREFERENCE_NOTE, encoding='utf-8') as source:
+            expect(self, 'J-19', '不愛外包' in source.read(), True)
+        done = self.home.status_file('converge')
+        expect(self, 'J-20', (done['phase'], done['added'], done['msg']), ('done', 1, ''))
+
     def test_note_stays_when_the_agent_leaves_cards_unattributed_or_drops_a_section(self):
         import board_doc
         import prefs
@@ -1376,6 +1430,16 @@ class AddJobTest(FindCase):
         self.add(judge(lambda m: [row(m, URL)]), reads={URL: 'ok'}, argv=['--url', URL])
         expect(self, 'J-16', (self.card() is not None, self.card()['terms_unknown']), (True, ['薪資']))
 
+    def test_a_pasted_page_that_lists_many_jobs_says_so_on_the_card(self):
+        """貼的是列了好幾個職缺的總表:照樣成卡(J-16),agent 說它不是單一職缺,卡上與這一輪的結果都告訴使用者(#710)。"""
+        for single, want in (('不是', True), ('是', None), (None, None)):
+            self.fresh()
+            said = {'single': single} if single else {}
+            _code, _browser, writes, _out = self.add(judge(lambda m, said=said: [row(m, URL, cites='missing', why='很多家公司的總表', **said)]),
+                                                     reads={URL: 'ok'}, argv=['--url', URL])
+            expect(self, 'J-16', (self.card()['src'].get('not_single'), writes[-1]['msg']),
+                   (want, '加進新職缺 1 張' + (';1 張那一頁不是單一職缺,卡上寫了怎麼辦' if want else '')), single)
+
     def test_a_pasted_url_is_not_asked_whether_to_keep_it(self):
         """貼的網址一律成卡,不問 agent 送不送:交件沒有這一欄,卡也不標交件有問題(J-16)。"""
         self.fresh()
@@ -1396,7 +1460,9 @@ class AddJobTest(FindCase):
         code, browser, writes, out = self.add(judge(lambda m: [row(m, URL, resume='one/zh', pick_why='中文職缺')]),
                                               reads={URL: 'ok'}, argv=['--url', URL, '--url', URL, '--url', URL2])
         expect(self, 'J-16', (code, browser.fetches, out, browser.timeouts), (None, [URL], '新增 1 張\n', [3600]))
-        expect(self, 'J-16', writes, self.steps(1, {'phase': 'done', 'added': 1, 'n': 1, 'msg': '加進新職缺 1 張'}))
+        expect(self, 'J-16', writes, self.steps(1, {
+            'phase': 'done', 'added': 1, 'n': 1,      # 沒加進去的也要說原因(#503)
+            'msg': '加進新職缺 1 張;1 個板上已經有了(其中 1 張在「🗑 已移除」,要的話到那一頁按「↩︎ 放回看板」)'}))
         material = RoundCase.sections(browser.prompts[0])['材料']
         expect(self, 'J-16', material.split('\n使用者的判斷 skill:')[0],
                '使用者方向原文:\n(沒有寫)\n這輪找法:\n使用者自己貼的網址\n使用者條件:\n{}\n使用者指名的搜尋種子:\n(目前沒有)')
@@ -1499,6 +1565,47 @@ class AddJobTest(FindCase):
             expect(self, 'J-10', (bool(verification.get('screenshot_file')), verification.get('screenshot_error')),
                    (shot, None), shot)
 
+    def test_pasted_urls_survive_a_round_that_died_and_are_added_once(self):
+        """貼網址那一輪做到一半行程被殺或重開機(讀頁時、agent 判斷時、剛加完卡還沒收掉待寫那一刻):
+        貼的和上次等著寫的都還在待寫裡,下一輪接著寫成卡,一張只加一次(#895)。"""
+        import board_doc
+        both = judge(lambda m: [row(m, URL), row(m, URL2)])
+        real_add = add_job._add
+
+        def killed(*_args, **_kwargs):
+            raise KeyboardInterrupt
+
+        def added_then_killed(entries, board):
+            real_add(entries, board)
+            raise KeyboardInterrupt
+        for where, broken in (('讀頁', mock.patch.object(find, 'read_urls', killed)),
+                              ('判斷', mock.patch.object(find.Run, 'agent', killed)),
+                              ('加完卡', mock.patch.object(add_job, '_add', added_then_killed))):
+            self.home.write_board()
+            self.go(reads={URL2: 'ok'}, argv=['--url', URL2], entry='add')          # 上次 agent 不能用,等著寫
+            with broken, self.assertRaises(KeyboardInterrupt):
+                self.go(both, reads={URL: 'ok'}, argv=['--url', URL], entry='add')
+            expect(self, 'J-16', add_job.waiting(), 2, where)
+            self.go(both, reads={URL: 'ok'}, entry='add')
+            ids = [job['id'] for job in board_doc.load(self.home.board)['data']['jobs']]
+            expect(self, 'J-16', (sorted(ids), add_job.waiting()), (sorted((URL, URL2)), 0), where)
+
+    def test_a_url_that_keeps_killing_the_round_is_given_up_after_three_and_told(self):
+        """同一個網址連續 3 輪都讓那一輪當掉:不再每小時重試,告訴他是哪一個;之後貼的照常加(#895)。"""
+        import board_doc
+        self.home.write_board()
+
+        def killed(*_args, **_kwargs):
+            raise KeyboardInterrupt
+        for argv in (['--url', URL], [], []):
+            with mock.patch.object(find.Run, 'agent', killed), self.assertRaises(KeyboardInterrupt):
+                self.go(reads={URL: 'ok'}, argv=argv, entry='add')
+        self.go(judge(lambda m: [row(m, URL2)]), reads={URL2: 'ok'}, argv=['--url', URL2], entry='add')
+        board = board_doc.load(self.home.board)
+        told = [item for item in json.loads(board['fb']).get(board_doc.KEY, []) if URL in item['msg']]
+        expect(self, 'J-16', ([job['id'] for job in board['data']['jobs']], len(told), add_job.waiting()), ([URL2], 1, 0))
+        expect(self, 'J-16', agent_report.todo(json.loads(board['fb'])), [])      # 告訴他就好,不進「要你處理」(#322)
+
     def test_held_pages_in_a_format_it_cannot_read_are_read_again(self):
         self.home.write_board()
         os.makedirs(os.path.dirname(add_job.pending_path()), exist_ok=True)
@@ -1527,7 +1634,7 @@ class AddJobTest(FindCase):
             problem = f'判斷 agent 沒有交件({ended})' if ended else ''
             expect(self, 'J-16', (self.card() is not None, reported, self.home.status_file('add')['msg'],
                                   bool(self.card()['src']['verification'].get('report_issue'))),
-                   (True, [(f'判斷沒有完成:{problem}', '在「貼網址加入」按「看紀錄」確認後再重試')] if problem else [],
+                   (True, [],       # 卡已經加了、再貼一次也只會說板上已有:他沒有要做的事,不進「要你處理」(#324、#807)
                     '加進新職缺 1 張' + (f';判斷沒有完成:{problem}' if problem else ''), end != I.HANDED), end)
             if end != I.HANDED:      # 沒交那一列:每一欄都是沒有引段
                 fields = self.card()['src']['verification']['fields']
@@ -1558,7 +1665,7 @@ class PageFetchTest(FindCase):
             expect(self, 'J-02', (code, lines[:2], re.fullmatch(r'讀網址 material_id=\w+', lines[2]) is not None,
                                   lines[3:]),
                    (0 if readable else 1, [page_fetch.READ_HINT if readable else page_fetch.UNREAD_HINT, ''], True,
-                    [f'[] {URL} ({status})', *why,
+                    [f'[] {URL} ({status})', *(['讀法:direct: 讀到,HTTP 200'] if readable else []), *why,
                      *([f'{n}. {part}' for n, part in enumerate(PARTS, 1)] if readable else [])]), read)
 
     def test_browser_flag_reads_with_the_agent_browser_only(self):

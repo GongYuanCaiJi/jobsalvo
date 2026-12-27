@@ -44,7 +44,8 @@ class IvSheetTest(unittest.TestCase):
         data['jobs'].append({'id': 'K', 'company': '另一家', 'title': '工程師'})
         data['bank']['links']['K'] = {}
         data['bank'] = ib.apply(data['bank'], 'share', None, 'q3', None, True)
-        data['bank'] = ib.apply(data['bank'], 'variant', {'script': '海華版的自我介紹。', 'focus': ''}, 'q3', 'J', True)
+        data['bank'] = ib.apply(data['bank'], 'variant', {'script': '海華版的自我介紹。', 'focus': '',
+                                                          'rev': ib.variant_rev(ib.effective(data['bank'], 'J', 'q3'))}, 'q3', 'J', True)
         mj, _ = iv_sheet.build(data, 'J')
         mk, _ = iv_sheet.build(data, 'K')
         self.assertIn('海華版的自我介紹。', mj)

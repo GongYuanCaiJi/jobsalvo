@@ -5,7 +5,8 @@ iv —— agent 寫「🎤 面試準備」的唯一入口。規則都在 intervi
 
   iv.py show                         有在準備的每一場:什麼時候面、幾題、出處分佈
   iv.py show 範例科技                  一場的面試時間和每一題(題目、出處、為什麼;行尾 [ ] 是內部 id)
-  iv.py find 薪水                    題庫裡找題(先找,有了就 link,不要再寫一題一樣的)
+  iv.py find 薪水                    題庫裡找題(先找,有了就 link,不要再寫一題一樣的)。link 完會印出整題內容:
+                                     寫著別家職缺的那幾欄用 variant 換成這場的,別場不動
   iv.py cats                         現有的大類 · 小類和各幾題
   iv.py get  薪水 > q.json           拿一題現在的 json(含 rev);改一題一定先 get,改完再 put
                                      題目參數(get/link/unlink)寫 id 或題目文字的一段都行,對到唯一一題才動;
@@ -15,11 +16,12 @@ iv —— agent 寫「🎤 面試準備」的唯一入口。規則都在 intervi
   iv.py link 範例科技 WH3 --src this --cite "面試心得 2026-06-21 https://interview.example/…" --quote "怎麼評估一個模型的好壞" [--why "…"]
   iv.py unlink 範例科技 WH3
   iv.py share 自我介紹               設成共有:每一場面試自動帶上,改一次全部更新(追問跟著原題);iv.py unshare 取消
-  iv.py variant 範例科技 自我介紹 --script-file 稿.txt [--focus-file 考點.txt]
-                                     只改這場的逐字稿(和考點),共有版不動,不要複製題目;--clear 還原成共有版
+  iv.py variant 範例科技 自我介紹 [--script-file 稿.txt] [--focus-file 考點.txt] [--ask-file 題面.txt] [--ref-file 準備材料.txt]
+                                     只改這場的那幾欄,沒給的照舊,共有版不動,不要複製題目;--clear 還原成共有版
   iv.py round 範例科技 --at 2026-10-23T15:00 --how 現場 --where "月球市…" [--note "…"] [--old-at 舊時間]
   iv.py round 範例科技 --del 2026-10-23T15:00
-  iv.py check                        整份題庫不合規則的地方(含:磨合中、定案的題,面試備忘速查表上一句話是空的)
+  iv.py check                        整份題庫不合規則的地方(含:磨合中、定案的題,面試備忘速查表上一句話是空的),
+                                     另外提醒哪一題寫著別場面試的公司(只比公司名,間接的寫法要自己讀)
 
 面試備忘(印出來帶去面試的 PDF)就是從逐字稿排出來的,所以逐字稿要這樣寫,磨一題就是同時寫備忘:
   第一段                一句話:面試時掃一眼要看的那句。速查表「一句話」那格
@@ -39,7 +41,7 @@ iv —— agent 寫「🎤 面試準備」的唯一入口。規則都在 intervi
   收合區      ask 題面(對方怎麼問)、focus 考點(對方在看什麼、答壞的樣子)、ref 準備材料(答之前要先讀的東西)
   展開內容    script 逐字稿;## 小標是完整回答裡的段落標題
   行尾        stage 走到哪 todo/first/wip/ok、lim 限時秒數(念超過標紅)
-  標記        共有:每一場自動帶上,改一次全部更新,它底下的追問也一起到每一場。這場版:variant 換掉的逐字稿和考點
+  標記        共有:每一場自動帶上,改一次全部更新,它底下的追問也一起到每一場。這場版:variant 換掉的那幾欄
   例:{"t": "曲線下面積是什麼？", "parent": "ML-1", "cat": "技術基本功", "sub": "機器學習", "ask": "…", "focus": "…", "stage": "wip", "script": "…"}
 挑功能:
   一串接著問的題                     原題一題,其餘掛成它的追問
@@ -54,6 +56,9 @@ put / link / variant 存完會印出這題落在那一場的哪裡,和看板上�
 import argparse, json, os, re, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+if __name__ == '__main__':
+    import venv_python
+    venv_python.ensure()
 import board_doc as bd, card as cd, interview_bank as ib, config as cf
 
 
@@ -179,6 +184,36 @@ def landing(bank, job, qid):
     return out
 
 
+FIELDS = (('ask', '題面'), ('focus', '考點'), ('ref', '準備材料'), ('script', '逐字稿'))
+
+
+def _companies(data, bank):
+    """記過題目或面試時間的每一場 → 公司名(去掉法律字尾)。"""
+    import prefs
+    return {j['id']: cd.company_norm(prefs.company_of(j)) for j in data.get('jobs') or []
+            if isinstance(j, dict) and (j.get('id') in bank['links'] or j.get('id') in bank['rounds'])}
+
+
+def others_named(data, bank, job, qid):
+    """這場看到的那一題,字裡寫著別場面試的哪幾家公司。只抓得到公司名本身。"""
+    names = _companies(data, bank)
+    text = '\n'.join(ib.to_form(ib.effective(bank, job, qid))[key] for key, _name in FIELDS)
+    # 英文名前後要有字界(Arm 不算在 alarm 裡);一個字的公司名到處都是,不比
+    return [co for co in dict.fromkeys(names.values()) if len(co) > 1 and co != names.get(job)
+            and re.search(r'(?<![A-Za-z0-9])' + re.escape(co) + r'(?![A-Za-z0-9])', text, re.I)]
+
+
+def reused(data, bank, job, qid):
+    """舊題掛進這一場之後要讀的:還用在哪幾場、寫著哪家公司、整題內容。回要印的幾行。"""
+    jobs = {j.get('id'): j for j in data.get('jobs') or [] if isinstance(j, dict)}
+    also = [cd.label(jobs[j]) for j, qs in bank['links'].items() if qid in qs and j != job and j in jobs]
+    form = ib.to_form(ib.effective(bank, job, qid))
+    out = ['這題還用在:' + '、'.join(also) + '(內容可能是照那幾場寫的)'] if also else []
+    out += [f'⚠ 寫著別場面試的公司「{co}」' for co in others_named(data, bank, job, qid)]
+    out.append('這場現在看到的內容,讀過一遍;不合這場的那幾欄用 iv.py variant 換掉:')
+    return out + [f'【{name}】' + (form[key] or '(空的)') for key, name in FIELDS]
+
+
 def link_form(a):
     if a.src not in ib.SRCS:
         raise SystemExit('--src 只能是 ' + ' / '.join(f'{k}({v})' for k, v in ib.SRCS.items()))
@@ -253,7 +288,9 @@ def main():
     for name in ('share', 'unshare'):
         p = sub.add_parser(name); p.add_argument('qid')
     p = sub.add_parser('variant'); p.add_argument('card'); p.add_argument('qid')
-    p.add_argument('--script-file'); p.add_argument('--focus-file'); p.add_argument('--clear', action='store_true')
+    for k in ('--script-file', '--focus-file', '--ask-file', '--ref-file'):
+        p.add_argument(k)
+    p.add_argument('--clear', action='store_true')
     p = sub.add_parser('round'); p.add_argument('card')
     for k in ('--at', '--how', '--where', '--note', '--old-at', '--del'):
         p.add_argument(k)
@@ -287,10 +324,18 @@ def main():
             if f['stage'] in ('wip', 'ok') and (m := memo_check(f['script'], f['t'])):
                 bad.append(m)
             for job, qs in nb['links'].items():     # 這場版:備忘用的是它,不是共有稿
-                ov = (qs.get(f['id']) or {}).get('ov')
-                if f['stage'] in ('wip', 'ok') and ov and (m := memo_check(ib.blocks_to_script(ov.get('b')), f['t'])):
+                ov = (qs.get(f['id']) or {}).get('ov') or {}
+                if f['stage'] in ('wip', 'ok') and ov.get('b') and (m := memo_check(ib.blocks_to_script(ov['b']), f['t'])):
                     bad.append(f'{m}(這場版:{job})')
         print('\n'.join(bad) or '題庫沒有不合規則的地方')
+        jobs = {j.get('id'): j for j in data.get('jobs') or [] if isinstance(j, dict)}
+        named = {}
+        for job in dict.fromkeys([*nb['links'], *nb['rounds']]):
+            for q in ib.job_qids(nb, job) if job in jobs else ():
+                for co in others_named(data, nb, job, q):
+                    named.setdefault((q, co), []).append(cd.label(jobs[job]))
+        for (q, co), where in named.items():
+            print(f"提醒:「{qref(q, data)['t']}」寫著別場面試的公司「{co}」,用在:{'、'.join(where)}")
         return sys.exit(1 if bad else 0)
     if a.cmd == 'put':
         form = json.load(sys.stdin if a.json == '-' else open(a.json, encoding='utf-8'))
@@ -319,23 +364,23 @@ def main():
             write('variant', None, it['id'], job, None)
             print(f"還原成共有版:「{it['t']}」← {job}")
         else:
-            if not a.script_file:
-                raise SystemExit('要 --script-file 這場的逐字稿(或 --clear 還原成共有版)')
-            read = lambda p: open(p, encoding='utf-8').read() if p else ''
-            if ib.to_form(it)['stage'] in ('wip', 'ok') and (m := memo_check(read(a.script_file), it['t'])):
+            given = {key: open(path, encoding='utf-8').read() for key, _name in FIELDS if (path := getattr(a, key + '_file'))}
+            if not given:
+                raise SystemExit('要 --script-file、--focus-file、--ask-file、--ref-file 至少一個(或 --clear 還原成共有版)')
+            if 'script' in given and ib.to_form(it)['stage'] in ('wip', 'ok') and (m := memo_check(given['script'], it['t'])):
                 raise SystemExit('沒寫進去:' + m)
-            old = ib.effective(ib.normalize(data.get('bank')), job, it['id'])
-            bank = write('variant', {'script': read(a.script_file), 'focus': read(a.focus_file) if a.focus_file else ib._plain(old.get('focus'))},
-                  it['id'], job)
+            seen = ib.effective(ib.normalize(data.get('bank')), job, it['id'])
+            now = ib.to_form(seen)
+            bank = write('variant', {**{key: now[key] for key, _name in FIELDS}, **given, 'rev': ib.variant_rev(seen)}, it['id'], job)
             print(f"這場版寫好了:「{it['t']}」→ {job}")
-            memo_show(read(a.script_file))
+            memo_show(given.get('script', now['script']))
             print('\n'.join(landing(bank, job, it['id'])))
         return
     if a.cmd == 'link':
         it = qref(a.qid, data)
         bank = write('link', link_form(a), it['id'], job, 'asked' if a.src == 'me' else 'prep')
         print(f"記好了:「{it['t']}」→ {job}({ib.SRCS[a.src]})")
-        print('\n'.join(landing(bank, job, it['id'])))
+        print('\n'.join([*landing(bank, job, it['id']), *reused(data, ib.normalize(bank), job, it['id'])]))
     elif a.cmd == 'unlink':
         it = qref(a.qid, data, loose=True)
         write('link', None, it['id'], job, None)

@@ -40,10 +40,10 @@ EVIDENCE=$(cat "$RUN/evidence.path")
 ~~~sh
 set -- test_board test_delivery_state   # 換成下表該功能頁的模組（bash、zsh 都照字拆開）
 echo "modules: $*" >"$EVIDENCE/automated.txt"
-(cd "$RUN/code" && PYTHONPATH=tests uv run python -m unittest "$@") 2>&1 \
+(cd "$RUN/code" && uv run --frozen pytest -q $(printf "tests/%s.py " "$@")) 2>&1 \
   | sed -E -e 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<email>/g' -e 's#/(Users|home)/[^/ ]+#/<home>#g' -e 's#/(private/)?var/folders/[^ ]*#<tmp>#g' \
   >>"$EVIDENCE/automated.txt"
-grep -E '^(Ran |OK|FAILED)' "$EVIDENCE/automated.txt" | tail -2
+tail -1 "$EVIDENCE/automated.txt"
 ~~~
 
 | 功能頁 | 測試模組 | 證明的預期 |
@@ -67,7 +67,7 @@ grep -E '^(Ran |OK|FAILED)' "$EVIDENCE/automated.txt" | tail -2
 
 整套測試和 `tools/board_check.py` 由 CI（`.github/workflows/tests.yml`）在正式 PR 上跑（草稿不跑）；同一個 commit、沒有未 commit 改動時，CI 綠燈可以沿用。有測試失敗時，表上列了那個模組的每個功能頁都記 `NOT VERIFIED`，附失敗的測試名和斷言；真實平台頁也一樣，測試紅了就是壞了，不記成無法到達。看板功能頁的入口照樣到 Drive 逐條操作、各自記結果，測試紅不代表畫面不用驗。能改程式的修好後重跑。live 驗出測試沒抓到的缺口時，在 `tests/` 補回歸測試，跟產品修正放同一個 PR。
 
-**完成條件：**改到的功能頁所列模組都跑過，`automated.txt` 裡 `Ran N tests` 下一行是 `OK`（或照上面條件沿用 CI 綠燈）；不是時，失敗模組對應的功能頁已記 `NOT VERIFIED`。
+**完成條件：**改到的功能頁所列模組都跑過，`automated.txt` 最後一行是 `N passed`、沒有 `failed` 或 `error`（或照上面條件沿用 CI 綠燈）；不是時，失敗模組對應的功能頁已記 `NOT VERIFIED`。
 
 ## Drive
 

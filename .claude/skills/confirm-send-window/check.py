@@ -7,7 +7,7 @@ import argparse, os, re, shutil, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, '..', '..', '..'))
 sys.path.insert(0, os.path.join(REPO, 'tools'))
-import delivery_state as ds  # noqa: E402  照程式自己的 _steps 算一格最後到哪
+import delivery_core as ds  # noqa: E402  照程式自己的 _steps 算一格最後到哪
 
 MODELED = ('parked', 'confirmed', 'sending', 'sent', 'unsure')   # 其他狀態在模型裡都是 "left"
 RULES = ('CancelledNeverSent', 'NoDoubleSend', 'WindowKept')
@@ -39,11 +39,11 @@ def from_code():
     """模型的常數照程式現在寫的:8 秒、15 秒重排、settle 對正在送出的卡送哪個事件。讀不到就停,不猜。"""
     src = open(os.path.join(REPO, 'tools', 'board_server.py'), encoding='utf-8').read()
     nums = {k: re.search(r'^%s\s*=\s*(\d+)' % k, src, re.M) for k in ('SEND_AFTER', 'SEND_RETRY')}
-    settle = re.search(r'^def settle\(.*?(?=^def )', open(os.path.join(REPO, 'tools', 'apply_run.py'),
-                                                             encoding='utf-8').read(), re.M | re.S)
-    evs = re.findall(r"ds\.try_fire\(fb, u, '(\w+)'", settle.group(0)) if settle else []
+    settle = re.search(r'^def settle\(.*?(?=^def )', open(os.path.join(REPO, 'tools', 'delivery_core.py'),
+                                                           encoding='utf-8').read() + '\ndef ', re.M | re.S)
+    evs = [ev for ev in re.findall(r"try_fire\(fb, card_id, '(\w+)'", settle.group(0)) if ev.startswith('submit_')] if settle else []
     if not all(nums.values()) or len(evs) != 1:
-        sys.exit('check.py 讀不到 board_server.SEND_AFTER/SEND_RETRY 或 apply_run.settle 送的那一個事件:'
+        sys.exit('check.py 讀不到 board_server.SEND_AFTER/SEND_RETRY 或 delivery_core.settle 對正在送出的卡送的那一個事件:'
                  '程式改過了,照 SKILL.md「改到模型涵蓋的程式」更新 from_code 和模型')
     return '  SendAfter = %s\n  SendRetry = %s\n  SettleEvent = "%s"\n' % (
         nums['SEND_AFTER'].group(1), nums['SEND_RETRY'].group(1), evs[0])

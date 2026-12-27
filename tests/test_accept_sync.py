@@ -10,6 +10,7 @@ import os
 import shutil
 import unittest
 from collections import Counter
+from unittest import mock
 
 from hypothesis import example, given, settings
 
@@ -646,6 +647,44 @@ class AttentionTest(SyncCase):
         stuck = {'stopped': '卡在驗證碼'}
         rounds = [self.round(stuck), self.round(stuck), self.round(stuck, end=I.STOPPED_BY_USER), self.round(stuck)]
         expect(self, '#807', [len(r) for r in rounds], [0, 0, 0, 1])
+
+
+class WorkspaceTest(SyncCase):
+    """#440:同步開的工作區,那一輪不管怎麼結束(做完、中斷、當掉)都由看板收掉;交給使用者的那一塊留到下一輪。"""
+
+    def collect(self, ownership='agent'):
+        """看板收工作區:假 ego 照這個擁有者回,回傳真的收掉的工作區編號。"""
+        import chrome_door
+        closed = []
+        with mock.patch.object(chrome_door.EgoDoor, 'workspaces', staticmethod(
+                lambda: [{'id': fake_browser.WORKSPACE, 'name': 'accept', 'ownership': ownership}])), \
+             mock.patch.object(chrome_door.EgoDoor, 'release', autospec=True,
+                               side_effect=lambda door, _tab: closed.append(door.workspace['id'])):
+            chrome_door.close_if_idle(self.home.board)
+        return closed
+
+    def test_the_workspace_is_closed_once_the_round_is_over_however_it_ends(self):
+        self.register()
+        midway = []
+        self.run_sync(Script((('tool', lambda _browser: midway.append(self.home.fb()['__browser_cleanup__']) or ''),
+                              ('before', ()), ('after', ())), end=I.CRASHED))
+        queued = [(item['workspace']['id'], item['pid']) for item in midway[0]]
+        expect(self, '#440 跑到一半就記著要收', queued, [(fake_browser.WORKSPACE, os.getpid())])
+        with mock.patch('jobrun.is_ours', return_value=True):
+            expect(self, '#440 還在跑的不收', self.collect(), [])
+        with mock.patch('jobrun.is_ours', return_value=False):
+            expect(self, '#440 行程不在了就收', (self.collect(), self.home.fb().get('__browser_cleanup__')),
+                   ([fake_browser.WORKSPACE], None))
+
+    def test_a_workspace_handed_to_the_user_stays_until_the_next_round(self):
+        import board_doc
+        self.register()
+        self.run_sync(Script((('before', ()), ('after', ()))))
+        with mock.patch('jobrun.is_ours', return_value=False):
+            expect(self, '#440 剛交給他處理的留著', self.collect('user'), [])
+            board_doc.set_fb(lambda fb: fb['__browser_cleanup__'].append(
+                {'workspace': {'id': 8, 'name': 'next'}, 'reason': 'sync', 'pid': 1}), live=self.home.board)
+            expect(self, '#440 下一輪跑完兩塊都收', self.collect('user'), [fake_browser.WORKSPACE, 8])
 
 
 class RegisterTest(SyncCase):

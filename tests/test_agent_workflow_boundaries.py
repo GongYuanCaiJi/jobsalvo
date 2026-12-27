@@ -1,4 +1,5 @@
 import copy
+import json
 import subprocess
 import sys
 import tempfile
@@ -83,6 +84,28 @@ assert.notDeepEqual(first.fields, second.fields);
 """.replace('READER', PROFILE_FN)
         result = subprocess.run(['node', '-'], input=script, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_two_links_that_differ_only_in_encoding_do_not_read_the_same(self):
+        # 改前改後逐字比:a%2Fb 改成 a/b 是不同的連結,讀成同一串字就漏列(#733);中文照樣看得懂
+        script = """
+global.location = {href: 'https://profile.example.test/me'}; global.NodeFilter = {SHOW_TEXT: 4};
+global.scrollX = global.scrollY = 0;
+global.getComputedStyle = () => ({display: 'block', visibility: 'visible'});
+const node = (tagName, extra) => ({nodeType: 1, tagName, childNodes: [], closest: () => null, hasAttribute: () => false,
+  getAttribute: () => null, getClientRects: () => [{}],
+  getBoundingClientRect: () => ({left: 0, top: 0, right: 1, bottom: 1, width: 1, height: 1}), ...extra});
+const links = ['https://example.test/a%2Fb', 'https://example.test/a/b', 'https://example.test/?q=a%20b',
+  'https://example.test/%E5%B1%A5%E6%AD%B7'].map(href => node('A', {href, innerText: ''}));
+global.document = {title: '', readyState: 'complete', body: node('BODY', {childNodes: links, innerText: ''}), links,
+  querySelector: () => null, querySelectorAll: () => [], getElementById: () => null,
+  createTreeWalker: () => ({nextNode: () => null})};
+console.log(JSON.stringify((READER)().readingParts));
+""".replace('READER', PROFILE_FN)
+        result = subprocess.run(['node', '-'], input=script, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [
+            '⟦網址 https://example.test/a%2Fb⟧', '⟦網址 https://example.test/a/b⟧',
+            '⟦網址 https://example.test/?q=a%20b⟧', '⟦網址 https://example.test/履歷⟧'])
 
     def test_page_readers_survive_a_document_without_body(self):
         # 有些網站載完又整份換掉,那一瞬間 body 是空的(2026-10-06 LinkedIn):讀頁不能整支壞掉

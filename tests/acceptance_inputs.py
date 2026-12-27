@@ -71,7 +71,6 @@ SOURCE_PAGES = ('read', 'unreadable', 'not_open', 'agent_says_unread',   # 一�
                 'other_url', 'unlabeled', 'twice_unreadable')        # 開在別的網址、agent 沒標、開了兩頁都讀不到
 REPLY_KINDS = ('確認信', '拒絕', '面試或測驗邀請', '錄取', '其他')
 REPLY_CITES = ('verified', 'not_on_page')
-CARD_PRIORS = ('waiting', 'unsure', 'sent_long_ago')
 CHECKED = (False, True)        # agent 在 checked 列了這張卡
 CARDS_PER_MAIL = (1, 2)
 

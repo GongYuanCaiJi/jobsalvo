@@ -56,6 +56,38 @@ class CardName(unittest.TestCase):
         self.assertEqual([(j['name'], j['co']) for j in got],
                          [('Engineer · Straße GmbH', 'Straße'), ('Designer · STRASSE', 'Straße')])
 
+    def test_a_card_whose_company_nobody_knows_is_not_grouped_as_a_company(self):
+        """沒讀到公司的卡(卡名是網址、只有職稱、舊版的暫用字)都在「其他」,不拿網址或職稱當一家公司(#630、#709)。"""
+        url = 'https://jobs.example/campaigns/11'
+        got = card.label_jobs([{'id': url, 'target': url, 'title': '', 'company': ''},
+                               {'id': 'b', 'target': '工作頁－某人力銀行', 'title': '工作頁－某人力銀行', 'company': ''},
+                               {'id': 'c', 'target': '職缺頁待確認'}])
+        self.assertEqual([j['co'] for j in got], ['其他'] * 3)
+
+    def test_a_card_whose_title_field_repeats_the_whole_name_still_has_its_company(self):
+        """職稱欄整段存成「職稱 · 公司」的舊卡:公司就寫在卡名裡,歸那一家,不進「其他」(#709)。"""
+        name = '資安工程師 · 甲科技有限公司'
+        self.assertEqual(card.company({'id': 'a', 'target': name, 'title': name, 'company': ''}), '甲科技')
+
+    def test_a_company_whose_name_contains_a_job_word_is_still_a_company(self):
+        """公司名自己帶職稱字(顧問、Operations):有法律字尾的那一段就是公司,不丟進「其他」(#709)。"""
+        self.assertEqual([card.company({'id': 'a', 'target': target}) for target in
+                          ('AI 解決方案工程師 · 甲乙諮詢顧問有限公司', 'AI Engineer | Remote · Acme Operations Limited',
+                           '工程師 · 專員')], ['甲乙諮詢顧問', 'Acme Operations', '其他'])
+
+    def test_other_spellings_of_one_company(self):
+        """舊卡(公司是從卡名切的)併進有引公司的那一組;兩張都有引公司、只差字尾或大小寫的不自動併,提示給使用者按(#632)。"""
+        got = card.label_jobs([
+            {'id': 'old', 'target': '工程師 · 甲科技股份有限公司'},
+            {'id': '1', 'target': 'x', 'title': 'x', 'company': '甲科技股份有限公司'},
+            {'id': '2', 'target': 'x', 'title': 'x', 'company': '乙科技'},
+            {'id': '3', 'target': 'x', 'title': 'x', 'company': '乙科技股份有限公司'}])
+        self.assertEqual([(j['co'], j.get('co_like')) for j in got],
+                         [('甲科技股份有限公司', None), ('甲科技股份有限公司', None),
+                          ('乙科技', '乙科技股份有限公司'), ('乙科技股份有限公司', '乙科技')])
+        self.assertEqual([j['co'] for j in card.label_jobs(got, {'乙科技': '乙科技股份有限公司'})][2:],
+                         ['乙科技股份有限公司'] * 2)
+
     def test_the_board_gets_the_deadline_day_and_it_is_still_in_time_all_that_day(self):
         """死線由後台認出是哪一天(dl),看板只比今天過了沒:那一天整天都還來得及(以前用 UTC 零點,台灣早上 8 點就算過了)。"""
         def dl(text):
@@ -67,6 +99,31 @@ class CardName(unittest.TestCase):
     def test_a_long_company_name_with_emoji_is_cut_by_characters(self):
         name = '🚀🚀🚀 星際旅行社 Galactic Tours Taipei'
         self.assertEqual(card.label_jobs([{'id': 'a', 'target': name}])[0]['co'], name[:22])
+
+    def test_the_board_shows_every_card_as_title_then_company(self):
+        """GLOSSARY「卡名」:舊卡各種寫法,看板上都是「職稱 · 公司」,公司只寫一次;看不出公司的照原字。"""
+        for target, shown in (
+                ('資安工程師｜範例科技股份有限公司', '資安工程師 · 範例科技股份有限公司'),
+                ('Cyber｜Threat Researcher | Example Labs', 'Cyber｜Threat Researcher · Example Labs'),
+                ('範例科技 · 資安工程師', '資安工程師 · 範例科技'),
+                ('資安工程師｜範例科技股份有限公司 · 範例科技', '資安工程師 · 範例科技'),
+                ('資安工程師 · 範例科技', '資安工程師 · 範例科技'),
+                ('工程師 · Example Labs_範例科技股份有限公司', '工程師 · Example Labs_範例科技股份有限公司'),
+                ('資安工程師', '資安工程師')):
+            with self.subTest(target):
+                self.assertEqual(card.label_jobs([{'id': 'a', 'target': target}])[0]['name'], shown)
+        self.assertEqual(card.label_jobs([{'id': 'a', 'target': 'Junior Trader', 'company': '範例交易'}])[0]['name'],
+                         'Junior Trader · 範例交易')
+        # 職稱裡有公司的字,公司照樣接上(#634、#773);公司已經自成一段就不寫兩次
+        for target, shown in (('Acme Cloud Engineer', 'Acme Cloud Engineer · Acme'), ('acme · Engineer', 'Engineer · acme')):
+            self.assertEqual(card.label_jobs([{'id': 'a', 'target': target, 'company': 'Acme'}])[0]['name'], shown)
+        # 使用者把公司別名列成另一個寫法:卡名照原字留著,不多寫一次;公司寫在前面的照樣換到後面
+        self.assertEqual(card.label_jobs([{'id': 'a', 'target': '範例大 Labs · 工程師'}], {'範例大': 'Example Mobile'})[0]['name'],
+                         '工程師 · 範例大 Labs')
+        self.assertEqual(card.label_jobs([{'id': 'a', 'target': '範例大工程師 · 別家科技'}], {'範例大': 'Example Mobile'})[0]['name'],
+                         '範例大工程師 · 別家科技')
+        self.assertEqual(card.label_jobs([{'id': 'a', 'target': '工程師 · 範例大'}], {'範例大': 'Example Mobile'})[0]['name'],
+                         '工程師 · 範例大')
 
     def test_the_board_gets_the_source_platform(self):
         jobs = [{'id': 'https://www.104.com.tw/job/8bbbb'}, {'id': 'https://jobs.lever.co/northwind/1'},

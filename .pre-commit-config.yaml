@@ -17,14 +17,14 @@ repos:
         pass_filenames: false
   # 模組歸屬:卡片編號、名字清理、找可投遞夾各自只准在一支程式裡做;頁面內容只准 web/ 核心讀(ADR-0012)(規則與測試在 .semgrep/,semgrep --test .semgrep/)
   - repo: https://github.com/semgrep/pre-commit
-    rev: v1.185.0
+    rev: v1.190.0
     hooks:
       - id: semgrep
         # 暫時:semgrep 把堆疊軟上限設成「硬上限 ÷ 3」,Python 3.15 起無上限是 2⁶⁴−1,算出約 6EB,semgrep-core 一啟動就當掉
         # (semgrep/semgrep#11979,修正送在 semgrep/semgrep#11987)。先把硬上限設成 3GB,它就算回原本的 1GB;
         # 硬上限本來就有限的機器(Mac)改不上去,照原樣跑。
         # 另外 CI pod 的鎖定記憶體只有 8MB,pre-commit 同時開多個 semgrep 時 io_uring 拿不到記憶體、新開的執行緒沒有退路就當掉
-        # (semgrep/semgrep#11802),EIO_BACKEND=posix 改用一般 I/O。上游修好、發版後拿掉這個 entry(jobsalvo-dev#459)
+        # (semgrep/semgrep#11802),EIO_BACKEND=posix 改用一般 I/O。上游修好、發版後拿掉這個 entry
         entry: bash -c 'ulimit -Hs 3000000 2>/dev/null; EIO_BACKEND=posix exec semgrep "$@"' --
         args: [--config, .semgrep/module-ownership.yml, --config, .semgrep/page-content.yml, --config, .semgrep/page-content-tasks.yml, --error, --metrics=off, --disable-version-check, --quiet]
         exclude: ^\.semgrep/

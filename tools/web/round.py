@@ -10,7 +10,7 @@ import shutil
 from web import cite, seen, snap
 from web.brief import Brief
 from web.marks import Mark, say, say_each
-from web.sheet import Context, Field, How, Sheet, read as read_sheet
+from web.sheet import Cell, Context, Field, How, Sheet, read as read_sheet
 from web.snap import Snapshot
 
 
@@ -72,6 +72,7 @@ class RoundRecord:
     runtime: str | None = None
     handoff_page: str = ''
     handoff_marks: tuple[Mark, ...] = ()
+    follows: str = ''      # 同一段對話的上一回合(continue_with)
 
 
 def steps(directory: str) -> tuple[Step, ...]:
@@ -122,7 +123,7 @@ def _record(brief: Brief, task: str, directory: str, *, workspace=0, end=End.NOT
 def run(task: str, brief: Brief, browser, *, timeout_s: int, board=None, read_at_handoff: bool = False,
         resume: str | None = None, agent_id: str | None = None, resume_runtime: str | None = None,
         on_workspace=None, workspace: dict | None = None,
-        known: dict[str, frozenset[str]] | None = None, materials=()) -> RoundRecord:
+        known: dict[str, frozenset[str]] | None = None, materials=(), once: bool = False) -> RoundRecord:
     """開一個空白工作區(或沿用給的 workspace:修改、送出接著同一個)、派 agent、讀回它叫的拍照與交件單;
     交件後只在要求時讀一次工作區(查應徵進度)。"""
     import evidence
@@ -131,21 +132,23 @@ def run(task: str, brief: Brief, browser, *, timeout_s: int, board=None, read_at
     directory = evidence_round.dirs[0]
     try:
         opened = workspace or browser.open_workspace()
-        workspace = int(opened['id'])
+        space = int(opened['id'])
         if on_workspace:
-            on_workspace({'id': workspace, 'name': str(opened.get('name') or ''), 'page': 'p1'})
+            on_workspace({'id': space, 'name': str(opened.get('name') or ''), 'page': 'p1'})
+        elif workspace is None:
+            _collect_later(task, {'id': space, 'name': str(opened.get('name') or '')}, board)
     except Exception as error:  # noqa: BLE001 - a round that cannot start is listed with its reason
         evidence_round.note('program_error', reason=str(error) or type(error).__name__)
         return _record(brief, task, directory, end=End.NOT_STARTED, why=str(error) or type(error).__name__)
 
-    brief_text = _render(brief, workspace, directory)
+    brief_text = _render(brief, space, directory)
     evidence_round.instruction(brief_text)
     if resume and agent_id and resume_runtime and _runtime(agent_id) != resume_runtime:
         resume = None       # 設定裡那個 agent 換了 runtime,原本的 session 接不回去
     try:
         with evidence.activated(evidence_round):
             result = browser.run_agent(brief_text, directories=evidence_round.dirs, timeout=timeout_s,
-                                       resume=resume, agent_id=agent_id)
+                                       resume=resume, agent_id=agent_id, once=once)
     except (OSError, RuntimeError, ValueError) as error:
         end, why, session, used_agent = End.CRASHED, str(error), None, agent_id
     else:
@@ -161,10 +164,17 @@ def run(task: str, brief: Brief, browser, *, timeout_s: int, board=None, read_at
     pages = seen.read_workspace(browser) if read_at_handoff and end is End.HANDED else None
     if pages is not None:
         seen.record_reads(pages, evidence_round)
-    record = _record(brief, task, directory, workspace=workspace, end=end, why=str(why), handoff=pages,
+    record = _record(brief, task, directory, workspace=space, end=end, why=str(why), handoff=pages,
                      session=session, agent_id=used_agent, runtime=_runtime(used_agent), known=known,
                      materials=materials)
     return _hand_over(record, browser)
+
+
+def _collect_later(task: str, workspace: dict, board) -> None:
+    """沒有卡片記著的工作區(同步、查應徵進度),一開就排進看板的收尾清單:這個行程不在了才收,中斷、當掉也一樣(#440)。"""
+    import board_doc
+    import delivery_core
+    board_doc.set_fb(lambda fb: delivery_core.queue_workspace(fb, workspace, task, pid=os.getpid()), live=board, by=task)
 
 
 def _render(brief: Brief, workspace: int, directory: str) -> str:
@@ -216,12 +226,12 @@ def _runtime(agent_id):
 
 def stops(record: RoundRecord) -> tuple[Mark, ...]:
     """agent 停下、要本人處理、交接的標記;這一輪怎麼結束由呼叫端各寫一次。"""
-    marks = []
+    marks: list[Mark] = []
     stopped = record.sheet.cells.get('stopped')
-    if getattr(stopped, 'said', ''):
+    if isinstance(stopped, Cell) and stopped.said:
         marks.extend(say_each('AGENT_STOPPED', stopped.said, 'why'))
     needs_user = record.sheet.cells.get('needs_user')
-    if getattr(needs_user, 'said', False):
+    if isinstance(needs_user, Cell) and needs_user.said:
         marks.extend(say_each('NEEDS_USER', needs_user.said, 'why'))
     marks.extend(record.handoff_marks)
     return tuple(marks)
@@ -231,7 +241,7 @@ def stuck(record: RoundRecord) -> tuple[Mark, ...]:
     """這一輪沒乾淨收尾的原因:不是交件結束、交件單讀不了、agent 停下、要本人處理與交接(#783)。
     同步、填表、查應徵進度照它決定要不要打斷他(agent_report.settle)。"""
     if record.end is End.HANDED:
-        ended = ()
+        ended: tuple[Mark, ...] = ()
     else:
         ended = (say('NOT_STARTED', why=record.end_why) if record.end is End.NOT_STARTED
                  else say('ENDED', end=end_label(record.end)),)
@@ -256,8 +266,9 @@ def continue_with(record: RoundRecord, brief: Brief, browser, *, timeout_s: int,
                                        resume=record.session, agent_id=record.agent_id)
     except (OSError, RuntimeError, ValueError) as error:
         evidence_round.note('round_end', end=End.CRASHED.value, reason=str(error))
-        return _record(brief, record.task, directory, workspace=record.workspace, end=End.CRASHED, why=str(error),
-                       session=record.session, agent_id=record.agent_id, runtime=record.runtime)
+        crashed = _record(brief, record.task, directory, workspace=record.workspace, end=End.CRASHED, why=str(error),
+                          session=record.session, agent_id=record.agent_id, runtime=record.runtime)
+        return dataclasses.replace(crashed, follows=record.id)
     _take_sheet_file(brief, directory)
     if result.why:
         evidence_round.note('round_end', end=_end(result.status, os.path.join(directory, 'handoff.json')).value,
@@ -265,7 +276,7 @@ def continue_with(record: RoundRecord, brief: Brief, browser, *, timeout_s: int,
     handoff_path = os.path.join(directory, 'handoff.json')
     if os.path.isfile(handoff_path):
         evidence_round.handoff(handoff_path)
-    return _hand_over(_record(brief, record.task, directory, workspace=record.workspace,
-                              end=_end(result.status, handoff_path), why=str(result.why), session=record.session,
-                              agent_id=record.agent_id, runtime=record.runtime, known=known, materials=materials),
-                      browser)
+    after = _record(brief, record.task, directory, workspace=record.workspace,
+                    end=_end(result.status, handoff_path), why=str(result.why), session=record.session,
+                    agent_id=record.agent_id, runtime=record.runtime, known=known, materials=materials)
+    return _hand_over(dataclasses.replace(after, follows=record.id), browser)

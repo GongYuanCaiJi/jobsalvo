@@ -23,8 +23,6 @@ OWNERS = {
     ('tools/web/cite.py', 'hand_over', 'R3'): 'ADR-0009、#601「驗證碼、登入頁的既有接手流程照舊」:交接前重讀工作區逐字核對',
     ('tools/web/fetch.py', '_ego_now', 'R3'): 'ADR-0011:直接抓與閱讀代理讀不到時,共用核心讀 agent 瀏覽器已開的頁',
     ('tools/web/fetch.py', 'screenshot', 'R3'): '#601 考試證據:每頁截圖結果與失敗都保留',
-    ('tools/chrome_door.py', 'EgoDoor.read_profile', 'R3'): 'ADR-0011:只讀 agent 開啟的平台履歷頁',
-    ('tools/chrome_door.py', 'EgoDoor.human_action', 'R3'): 'ADR-0009:交接引文逐字核對 agent 開啟的同一分頁',
     ('tools/find.py', 'read_urls', 'R3'): '#569「程式讀 agent 交回的網址」',
     ('tools/page_fetch.py', 'main', 'R3'): 'ADR-0011:agent 在找缺搜尋時叫的讀網址工具',
     ('tools/form_plan.py', 'main', 'R3'): '#569「程式配好答案、自己填的部分不變」',
@@ -32,13 +30,12 @@ OWNERS = {
     ('tools/cut_tailor.py', 'main', 'R3'): '客製檔讀職缺文字,不在四件網站任務內',
     ('tools/chrome_door.py', 'EgoDoor.print_pdf', 'R3'): '印 PDF,不讀頁內容',
     ('tools/dev_browser.py', 'Ego.__init__', 'R3'): '開發用瀏覽器,不在任務流程內',
-    ('tools/card.py', 'legacy_score_name_parts', 'R2'): '卡片舊標題顯示整理,不讀職缺頁',
     ('tools/card.py', '<module>', 'R2'): '公司名稱法律字尾正規式,不讀職缺頁',
     ('tools/card.py', '_company', 'R2'): '舊卡標題分組,不讀職缺頁',
     ('tools/ego-browser', '_action_summary', 'R2'): '#569每次瀏覽器指令後截圖,摘要只讀指令',
     ('tools/form_plan.py', '<module>', 'R2'): '#569程式配答案,判斷答案語言不看頁面',
 }
-OWNED_PAGE_READS = set()   # 逐字引文核對允許讀的節點(檔, 函式, 起行, 起欄, 迄行, 迄欄);目前沒有
+OWNED_PAGE_READS: set = set()   # 逐字引文核對允許讀的節點(檔, 函式, 起行, 起欄, 迄行, 迄欄);目前沒有
 URL_FUNCS = {'urlsplit', 'urlparse'}
 URL_ATTRS = {'hostname', 'netloc', 'path', 'query'}
 READ_NAMES = {'read_workspace', 'fetch_url', 'read_workspace_pages', 'fetch', 'fetch_many',
@@ -89,7 +86,7 @@ OWN_HOSTS = re.compile(
 
 REGEX_CALLS = {'compile', 'search', 'match', 'fullmatch', 'findall', 'finditer', 'sub', 'subn', 'split'}
 
-LEGACY_PAGE_FIELDS = {'url', 'status', 'text', 'via', 'title', 'http_status', 'errors'}
+LEGACY_PAGE_FIELDS = {'url', 'status', 'text', 'via', 'title', 'http_status', 'errors', 'tried'}
 
 FIX = '網站判斷改成 agent 引段，程式用 numbered.pick 核對；遇登入或驗證牆走程式接手流程。'
 

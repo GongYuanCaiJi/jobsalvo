@@ -27,7 +27,7 @@ class OwnPaths(unittest.TestCase):
         init.scaffold(b)
         ca, cb = self.config_of(a), self.config_of(b)
         self.assertNotEqual(ca['paths']['tmp'], cb['paths']['tmp'])
-        self.assertNotEqual(ca['paths']['tmp'], '/tmp/jobsalvo')
+        self.assertNotEqual(ca['paths']['tmp'], cf.DEFAULTS['paths']['tmp'])
         import install_service
         self.assertEqual(ca['paths']['tmp'].rsplit('-', 1)[1], install_service.label(a).rsplit('.', 1)[1])   # 同一個資料夾短碼
         self.assertEqual(ca['agent']['name'], 'Agent')          # 範例裡原本的設定還在
@@ -38,10 +38,10 @@ class OwnPaths(unittest.TestCase):
         home = os.path.join(self.root, 'fresh')
         os.makedirs(home)
         cf.reload(home)
-        self.assertEqual(cf.TMP, '/tmp/jobsalvo')
+        self.assertEqual(cf.TMP, cf.DEFAULTS['paths']['tmp'])
         bs.first_run(cf.LIVE)
         self.assertEqual(cf.TMP, self.config_of(home)['paths']['tmp'])
-        self.assertNotEqual(cf.TMP, '/tmp/jobsalvo')
+        self.assertNotEqual(cf.TMP, cf.DEFAULTS['paths']['tmp'])
 
     def test_port_given_at_install_is_remembered(self):
         # JOBSALVO_PORT 以前只在安裝那一次用到:開機自動啟動(board_serve.sh 不帶 --port)又回到 8899

@@ -1,7 +1,11 @@
 /* 面試備忘:印出來或在平板上掃一眼用。字大、題目一眼找到、一句話放在醒目的框裡。 */
+/* 先用 Heiti TC:瀏覽器印 PDF 嵌不進 PingFang,每個字會畫成圖(Type 3),檔案大一倍、檢視器慢。
+   系統把它的兩種粗細標成 300、500,照名字用的話一般字和粗體都會挑到 500,所以在這裡指定。 */
+@font-face { font-family: "Heiti TC Print"; font-weight: 400; src: local("STHeitiTC-Light"); }
+@font-face { font-family: "Heiti TC Print"; font-weight: 700; src: local("STHeitiTC-Medium"); }
 @page { size: A4; margin: 7mm 8mm 8mm 8mm; }
 body {
-  font-family: "PingFang TC", "Heiti TC", "Noto Sans CJK TC", "Microsoft JhengHei", sans-serif;
+  font-family: "Heiti TC Print", "PingFang TC", "Noto Sans CJK TC", "Microsoft JhengHei", sans-serif;
   font-size: 12pt; line-height: 1.7; color: #1a1a1a; margin: 0;
 }
 h1 { font-size: 19pt; margin: 0 0 2px; line-height: 1.35; }

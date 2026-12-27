@@ -13,7 +13,7 @@ stale —— 過時的東西清掉(GLOSSARY「過時」)。
            None:新程式第一次跑的那一刻(記在 <home>/stale.json,之後固定用那個時間,所以只清得到舊程式留下的)
   why      一句話,收掉的回報上寫這句
   answers  'empty':agent 推出來、還沒確認、答案空著的(規則改成每一題都要代填之前,它留空不寫)
-  reports  {'from': 回報來源開頭, 'msg': 回報內容的樣子(正規表示式)}
+  reports  {'from': 回報來源開頭, 'msg' 或 'need': 那一格的樣子(正規表示式)}
 伺服器更新後起來時(board_server.migrate_marks)掃一次。
 """
 import datetime
@@ -34,6 +34,9 @@ CHANGES = (
      'why': '以前平台履歷由 agent 選、附件拿錯的那一份比,這則回報是那個 bug 產生的;重填時照程式決定的那一份核對',
      'reports': {'from': agent_report.FROM_APPLY,
                  'msg': r'平台附件「.*」(少了|多出)|平台履歷與核准時不同|固定版還是客製版|不能把它放進固定平台履歷'}},
+    {'id': 'report-points-back-to-card', 'at': None,
+     'why': '以前填表沒完成的回報只寫「看卡上的原因」,沒講要做什麼;原因和要做的事卡上有',
+     'reports': {'from': agent_report.FROM_APPLY, 'need': r'^看卡上的原因'}},
 )
 
 
@@ -48,7 +51,8 @@ def _report_stale(it, change, before):
     rule = change.get('reports')
     if not rule or it.get('done'):
         return False
-    return (str(it.get('from') or '').startswith(rule['from']) and bool(re.search(rule['msg'], str(it.get('msg') or '')))
+    return (str(it.get('from') or '').startswith(rule['from'])
+            and all(re.search(rule[k], str(it.get(k) or '')) for k in ('msg', 'need') if k in rule)
             and str(it.get('at') or '') < before)
 
 

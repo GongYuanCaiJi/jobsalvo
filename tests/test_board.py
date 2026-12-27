@@ -9,7 +9,8 @@
 起在隨機埠,背景建包與跑準備區都換成假的,不會真的去跑 reconcile 或 agent。
 頁面那一半(自動存、送出途中又打字、衝突處理)要真的瀏覽器,在 board_check.py。
 """
-import io, os, re, sys, json, gzip, functools, time, shutil, tempfile, threading, unittest, urllib.request, urllib.error, urllib.parse
+import datetime
+import io, os, re, sys, json, gzip, functools, socket, time, shutil, tempfile, threading, unittest, urllib.request, urllib.error, urllib.parse
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -268,8 +269,8 @@ class HttpBase(Tmp):
         super().tearDown()
 
     def req(self, path, body=None, ua='Mozilla/5.0 (iPhone)', headers=None, method=None, data=None):
-        """body 給 dict 就送 JSON;data 是原樣送的位元組。回 (狀態碼, 內容, 標頭)。"""
-        h = {'User-Agent': ua}
+        """body 給 dict 就送 JSON;data 是原樣送的位元組。回 (狀態碼, 內容, 標頭)。瀏覽器從看板頁面送出的都帶 Origin。"""
+        h = {'User-Agent': ua, 'Origin': self.base}
         h.update(headers or {})
         if body is not None:
             data = json.dumps(body).encode('utf-8'); h['Content-Type'] = 'application/json'
@@ -302,11 +303,71 @@ class ForeignSites(HttpBase):
         self.assertEqual(self.req('/api/save', {'fb': {}}, headers={'Sec-Fetch-Site': 'cross-site'})[0], 403)
         # DNS rebinding:網址是對方的網域(Host 帶它),讀也不行
         self.assertEqual(self.req('/api/state', headers={'Host': 'evil.example:%d' % port})[0], 403)
-        # 看板自己的頁面、本機程式(不帶 Origin)照常
+        # 看板自己的頁面照常;本機程式(不帶 Origin)只能讀
         self.assertEqual(self.req('/api/state', headers=own)[0], 200)
-        self.assertEqual(self.req('/api/rev')[0], 200)
+        self.assertEqual(self.req('/api/rev', headers={'Origin': ''})[0], 200)
         self.assertNotEqual(self.req('/api/run/add', {'text': 'no url'}, headers=own)[0], 403)
+        # 一次貼太多:整批不收、講清楚,不悄悄只做前 30 個(#503)
+        many = '\n'.join('https://jobs.example/%d' % n for n in range(31))
+        self.assertIn('一次最多貼 30 個', self.req('/api/run/add', {'text': many}, headers=own)[1].decode())
         self.assertEqual(self.req('/api/state', headers={'Host': 'localhost:%d' % port})[0], 200)
+
+    def test_only_a_board_on_a_tailscale_address_answers_to_a_magicdns_name(self):
+        # 100. 開頭不都是 Tailscale:只有 100.64.0.0/10 是(#787)
+        port = self.httpd.server_address[1]
+        for ip, code in (('100.64.0.1', 200), ('100.127.255.254', 200), ('100.63.0.1', 403), ('100.128.0.1', 403)):
+            with mock.patch.object(self.httpd, 'server_address', (ip, port)):
+                self.assertEqual(self.req('/api/state', headers={'Host': 'mac.tail1234.ts.net:%d' % port})[0], code, ip)
+
+    def test_another_site_cannot_put_the_board_in_a_frame(self):
+        # 看板藏在別的網站的透明框裡,他以為按的是那個網站,按到的是「確認送出」
+        self.assertEqual(self.req('/')[2].get('X-Frame-Options'), 'SAMEORIGIN')
+
+    def test_a_job_page_cannot_close_the_data_block_and_run_a_script(self):
+        evil = '工程師</script><script>window.pwned=1</script>'
+        bd.set_data(lambda data, _fb: data['jobs'][0].update(target=evil), live=self.path)
+        code, page, _ = self.req('/')
+        self.assertEqual(code, 200)
+        self.assertNotIn(b'<script>window.pwned', page)
+        self.assertIn(evil, [job['target'] for job in bd._parse(page.decode('utf-8'))['data']['jobs']])
+
+    def test_a_wrong_body_size_gets_an_answer_instead_of_hanging(self):
+        host, port = self.httpd.server_address[:2]
+        for method, path in (('POST', '/api/save'), ('POST', '/api/bank'), ('PUT', '/api/file?path=resume/x.pdf')):
+            for size in ('-1', 'abc', str(10 ** 12)):
+                with self.subTest(path=path, size=size), socket.create_connection((host, port), timeout=3) as c:
+                    c.sendall(f'{method} {path} HTTP/1.1\r\nHost: {host}:{port}\r\nOrigin: http://{host}:{port}\r\nContent-Length: {size}\r\n\r\n'.encode())
+                    self.assertIn(b' 413 ' if size.isdigit() else b' 400 ', c.recv(200).split(b'\r\n')[0])
+
+    def test_an_upload_cut_off_halfway_leaves_the_old_file_alone(self):
+        path = '/api/file?path=custom/cut-off.pdf'
+        saved = bs.cf.path('custom/cut-off.pdf')
+        self.assertEqual(self.req(path, method='PUT', data=b'%PDF-1.4 whole')[0], 200)
+        self.addCleanup(os.remove, saved)
+        host, port = self.httpd.server_address[:2]
+        with socket.create_connection((host, port), timeout=10) as c:
+            c.sendall(f'PUT {path} HTTP/1.1\r\nHost: {host}:{port}\r\nOrigin: http://{host}:{port}\r\n'
+                      'Content-Length: 50005\r\n\r\n%PDF-1.4 half'.encode())
+            c.shutdown(socket.SHUT_WR)
+            reply = c.makefile('rb').read().decode('utf-8')
+        self.assertIn(' 400 ', reply.split('\r\n')[0])
+        self.assertIn('只收到一部分', reply)
+        with open(saved, 'rb') as f:
+            self.assertEqual(f.read(), b'%PDF-1.4 whole')
+
+    def test_a_program_that_is_not_the_board_page_cannot_move_a_card(self):
+        """派出去的 agent 直接打 /api/save 推進卡片、按確認送出,不經過交件核對(#531):不是看板頁面送來的不收,卡不動。"""
+        url = JOBS[1]['id']
+        self.req('/api/save', {'cmds': [{'u': url, 'set': {'app': 'prep'}}]})
+        before = read_fb(self.path)
+        code, raw, _ = self.req('/api/save', {'cmds': [{'u': url, 'set': {'app': 'ready'}}]}, headers={'Origin': ''})
+        self.assertEqual((code, json.loads(raw)['err']), (403, 'foreign'))
+        self.assertEqual(self.req('/api/run/apply', {'stage': 'submit'}, headers={'Origin': ''})[0], 403)
+        self.assertEqual(read_fb(self.path), before)
+        # 舊瀏覽器同站送出不帶 Origin、但標了同站的照收
+        self.assertEqual(self.req('/api/save', {'cmds': [{'u': url, 'set': {'app': 'ready'}}]},
+                                  headers={'Origin': '', 'Sec-Fetch-Site': 'same-origin'})[0], 200)
+        self.assertEqual(read_fb(self.path)[url]['app'], 'ready')
 
 
 class Http(HttpBase):
@@ -356,6 +417,31 @@ class Http(HttpBase):
             code, _, _ = self.req('/api/live/shot', {'u': JOBS[0]['id']}, headers={'Sec-Fetch-Site': 'cross-site'})
             self.assertEqual(code, 403)
         shot.assert_not_called(); gone.assert_not_called(); swapped.assert_not_called()
+
+    def test_the_eye_button_opens_a_page_that_is_already_in_his_hands(self):
+        """工作區已經在他手上的卡(不只卡住的)按 👀 帶他過去,不走截圖:截圖那條路接不上,只會叫他等一下再按(#767)。"""
+        import chrome_door
+        url = JOBS[0]['id']
+        make_board(self.path, {url: {'app': 'ship', 'ds': 'parked', 'apply': {'workspace': {'id': 7, 'name': 'w', 'page': 'p1'}}}})
+        for held in (True, False):
+            door = mock.Mock(held_by_user=lambda held=held: held, hand_off=lambda: {'page': 'p1', 'site': 'jobs.example'})
+            with mock.patch.object(chrome_door, 'for_card', return_value=door):
+                _code, body, _ = self.req('/api/live', {'u': url})
+            self.assertEqual(json.loads(body)['handoff'], held)
+
+    def test_a_page_being_filled_in_a_round_of_several_cards_cannot_be_taken_over(self):
+        """一次填好幾張(#445)或整批跑時,正在填的那張按 👀 照樣擋下;同一輪沒點名、停著等他的卡照樣能看。"""
+        import chrome_door
+        held, filling, parked = [j['id'] for j in JOBS[:3]]
+        page = {'workspace': {'id': 7, 'name': 'w', 'page': 'p1'}}
+        make_board(self.path, {held: {'app': 'ship', 'ds': 'stale', 'apply': page}, filling: {'app': 'ship', 'ds': 'running', 'apply': page},
+                               parked: {'app': 'ship', 'ds': 'parked', 'apply': page}})
+        door = mock.Mock(held_by_user=lambda: True, hand_off=lambda: {'page': 'p1', 'site': 'jobs.example'})
+        for named, want in (([held, filling], [409, 409, 200]), ([], [200, 409, 200])):
+            running = {'running': True, 'stage': 'fill', 'url': '', 'urls': named}
+            with mock.patch.object(chrome_door, 'for_card', return_value=door), \
+                    mock.patch.object(bs, 'run_status', lambda kind, running=running: running if kind == 'apply' else {}):
+                self.assertEqual([self.req('/api/live', {'u': u})[0] for u in (held, filling, parked)], want, named)
 
     def test_the_interview_pack_renders_on_post_and_get_only_hands_out_that_copy(self):
         """面試資料排版會寫進 面試備忘/、開瀏覽器:只有 POST /api/iv/pack 會排;GET 只送那一次排好的那份。"""
@@ -435,6 +521,25 @@ class Http(HttpBase):
         self.assertEqual(result, {'msg': message})
         preflight.assert_called_once_with()
 
+    def test_auto_prep_names_every_card_of_the_round(self):
+        """自動準備混著沒交給它的卡:一輪點名好幾張,派出去的就是那幾張,真的和副本都一樣(#724)。"""
+        import card
+        a, b, c = (j['id'] for j in JOBS[:3])
+        make_board(self.path, {u: {'app': 'prep'} for u in (a, b, c)})
+        for live in (self.path, self.path + '.other'):
+            process = mock.Mock(pid=os.getpid(), poll=lambda: None)
+            with mock.patch.object(bd, 'LIVE', live), mock.patch.object(bs, '_source_preflight', return_value=''), \
+                    mock.patch.object(bs.subprocess, 'Popen', return_value=process) as popen, \
+                    mock.patch.object(bs, 'run_status', return_value={}), mock.patch.object(bs, 'PILOT', None):
+                self.assertEqual(bs.start_run('prep', {'urls': [a, c]})[0], 200)
+            bs._PROC['prep'] = None
+            argv = popen.call_args.args[0]
+            named = ([x for flag, x in zip(argv, argv[1:]) if flag == '--url'] if 'job_fake.py' in argv[1]
+                     else argv[argv.index('--jids') + 1].split(','))
+            self.assertEqual(named, [a, c] if 'job_fake.py' in argv[1] else [card.card_id_from_url(u) for u in (a, c)])
+        self.assertIn('job_fake.py', argv[1])
+        self.assertEqual(bs.start_run('prep', {'urls': [a, 'https://jobs.example/gone']})[0], 400)
+
     def test_confirm_timer_dispatches_the_same_approval_id(self):
         url, approval_id = JOBS[0]['id'], 'confirm-second'
         fb = {url: {'ds': 'confirmed', 'approve': {'at': 'same-second', 'id': approval_id}}}
@@ -450,7 +555,7 @@ class Http(HttpBase):
         try:
             with mock.patch.object(bs, 'snapshot', return_value={'fb': fb}), \
                     mock.patch.object(bs, 'start_run') as start:
-                bs._send_confirmed(url, 'same-second', 'old')
+                bs._timer_up(url, 'same-second', 'old')
             start.assert_not_called()
             self.assertEqual(bs.QUEUED[url][1], 'new')
         finally:
@@ -1034,6 +1139,16 @@ class FeedbackDump(Tmp):
         text, listed, _lines = feedback_dump.feedback_delta(self.path, os.path.join(self.dir, 'note.md'))
         self.assertEqual(['https://ex.test/job/1'], listed)
         self.assertIn('    - 卡片代號=https://ex.test/job/1\n    - 標記=已加入準備區\n', text)
+
+    def test_what_the_company_answered_is_given_with_the_card(self):
+        """投出去之後公司怎麼回(面試、沒錄取)跟表態一起交給整理偏好筆記的 agent;還在等回音的不寫(#785)。"""
+        import feedback_dump
+
+        make_board(self.path, {'https://ex.test/job/1': {'s': 'like', 'app': 'sent', 'oc': 'iv'},
+                               'https://ex.test/job/2': {'s': 'like', 'app': 'sent'}})
+        text = feedback_dump.build(self.path)
+        self.assertEqual(text.count('    - 投遞結果='), 1)
+        self.assertIn('    - 標記=喜歡\n    - 投遞結果=面試中\n', text)
 
 
 
@@ -1770,6 +1885,7 @@ class OwnHome(Tmp):
         home = mock.patch.object(cf, 'HOME', self.dir)
         home.start()
         self.addCleanup(home.stop)
+        self.enterContext(mock.patch.dict(os.environ, EVIDENCE_TMP=self.dir))      # 收尾留的證據夾也一樣
 
 
 class ConversionKeepsARestorePoint(OwnHome):
@@ -1803,6 +1919,29 @@ class ConversionKeepsARestorePoint(OwnHome):
         [backup] = os.listdir(folder)
         self.assertEqual(json.loads(bd._parse(read(os.path.join(folder, backup)))['fb'])[JOBS[0]['id']]['ds'], 'running')
         self.assertEqual(read_fb(self.path)[JOBS[0]['id']]['ds'], 'stuck')
+
+    def test_old_resume_images_leave_the_board_file_and_the_rest_stays(self):
+        """舊版塞在看板檔的履歷預覽大圖(頁面不再用):起來時拿掉,職缺與標記不動、拿掉前那份找得回來;
+        寫到一半被中斷原檔不變,下次起來照做;做過就不再寫。"""
+        old = {'jobs': [JOBS[0]], 'masters': [{'id': 'm1', 'zh': ['data:image/jpeg;base64,AAAA']}], 'catOrder': ['x']}
+        fb = {JOBS[0]['id']: {'s': 'up'}}
+        make_board(self.path, fb, data=old)
+        before = read(self.path)
+        with mock.patch.object(bd, 'write_doc', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            bs.migrate_marks(self.path)
+        self.assertEqual(read(self.path), before)
+
+        bs.migrate_marks(self.path)
+        data = bd.load(self.path)['data']
+        self.assertNotIn('masters', data)
+        self.assertEqual((data['jobs'], data['catOrder']), (old['jobs'], old['catOrder']))
+        self.assertEqual(read_fb(self.path), fb)
+        version = self._git('log', '-1', '--format=%H', '--grep=轉換前').strip()
+        self.assertEqual(bd._parse(self._git('show', version + ':board.html'))['data']['masters'], old['masters'])
+
+        after = os.stat(self.path).st_mtime_ns
+        bs.migrate_marks(self.path)
+        self.assertEqual(os.stat(self.path).st_mtime_ns, after)
 
     def test_without_a_restore_point_nothing_is_converted(self):
         with open(os.path.join(self.dir, self.fh.BACKUP_DIR), 'w', encoding='utf-8') as f:
@@ -1885,6 +2024,40 @@ class ServerStartCleansUpOnDisk(OwnHome):
         self.assertEqual([ds.state(fb[u]) for u in (a, b, c)], ['stuck', 'stuck', 'unsure'])
         self.assertIn('沒跑完', fb[a]['apply']['issues'][0])
         self.assertIn('沒跑完', fb[b]['apply']['issues'][0])
+
+    def test_a_round_cut_by_a_restart_leaves_where_it_stopped_too(self):
+        """填表、送出跑到一半看板重開:跟按停止一樣,怎麼斷的、停在哪個工作區留進那張卡的證據夾(#895)。"""
+        a, b = JOBS[0]['id'], JOBS[1]['id']
+        space = {'id': 7, 'name': 'w', 'page': 'p1'}
+        make_board(self.path, {a: {'app': 'ship', 'ds': 'running', 'apply': {'stage': 'fill', 'workspace': space}},
+                               b: {'app': 'ship', 'ds': 'sending', 'approve': {'snap': {}}, 'apply': {'stage': 'fill', 'workspace': space}}})
+        with mock.patch.object(bs, 'run_status', return_value={'running': False, 'phase': 'died'}):
+            bs.migrate_marks(self.path)
+        self.assertEqual([self.cuts(url) for url in (a, b)], [[('程序中斷', 'fill', 7)], [('程序中斷', 'submit', 7)]])
+
+    def cuts(self, url):
+        import evidence
+        home = evidence.card_dir(url, self.path)
+        rows = [json.loads(line) for name in (os.listdir(home) if os.path.isdir(home) else ())
+                for line in open(os.path.join(home, name, evidence.EVENTS), encoding='utf-8')]
+        return [(r['why'], r['stage'], r['workspace']['id']) for r in rows if r['kind'] == 'cut_off']
+
+    def test_stopping_a_round_leaves_who_when_and_where_on_the_card_it_cut(self):
+        """他按 ⏹ 停掉填表、送出:誰停的、幾點、停在哪個工作區當場留在那張卡和它的證據夾,不等下一輪蓋掉進度檔(#326)。"""
+        a, b = JOBS[0]['id'], JOBS[1]['id']
+        space = {'id': 7, 'name': 'w', 'page': 'p1'}
+        make_board(self.path, {a: {'app': 'ship', 'ds': 'running', 'apply': {'stage': 'fill', 'workspace': space}},
+                               b: {'app': 'ship', 'ds': 'sending', 'approve': {'snap': {}}, 'apply': {'stage': 'fill', 'workspace': space}}})
+        at = datetime.datetime(2026, 1, 2, 21, 3).timestamp()
+        with mock.patch('jobrun.control', return_value=(True, '停掉了')), \
+                mock.patch.object(bs, 'run_status', return_value={'running': False, 'phase': 'stopped', 'finished_at': at}):
+            self.assertEqual(bs.control_run('apply', 'stop')[0], 200)
+        fb = read_fb(self.path)
+        self.assertIn('你 01-02 21:03 按了停止', fb[a]['apply']['issues'][0])
+        self.assertIn('你 01-02 21:03 按了停止', str(fb[b]['apply'].get('submit_fail')))
+        self.assertEqual(fb[a]['apply']['workspace'], space)        # 那一頁還記著:👀 接得回來,重填、離開時收掉
+        for url, stage in ((a, 'fill'), (b, 'submit')):
+            self.assertEqual(self.cuts(url), [('你 01-02 21:03 按了停止', stage, 7)])
 
 
 class AgentSandbox(unittest.TestCase):
@@ -2056,10 +2229,6 @@ class PromptPreview(HttpBase):
             self.req('/api/prompt?kind=find&mode=deep')
             self.req('/api/prompt?kind=prep')
         self.assertEqual(launched, [])
-
-
-if __name__ == '__main__':
-    unittest.main()
 
 
 class StatusSkipsRemoved(Tmp):

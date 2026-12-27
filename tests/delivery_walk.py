@@ -75,11 +75,11 @@ class Walk:
 
     # ---- 系統那一邊(fill、自動流程、Chrome、平台對帳)----
     def sys_fill(self, u):
-        if u in fill.eligible(BY, self.fb, 'fill', u, '', None):
+        if u in fill.eligible(BY, self.fb, 'fill', [u], '', None):
             self.fire(u, 'fill_start', apply={'stage': 'fill', 'at': self.at(), 'issues': ['這一輪還沒跑完']})
 
     def sys_fix(self, u):
-        if u in fill.eligible(BY, self.fb, 'fix', u, '', None):
+        if u in fill.eligible(BY, self.fb, 'fix', [u], '', None):
             self.fire(u, 'fix_start', apply={'stage': 'fix', 'at': self.at(), 'issues': ['這一輪還沒跑完']})
 
     def sys_done(self, u, how):

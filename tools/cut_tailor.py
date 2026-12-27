@@ -114,7 +114,7 @@ def row_line(u, t, numbered, page=None, note=''):
         check, body = '預覽未執行抓取', '\n    預覽中沒有職缺頁原文'
     elif page['readable']:
         read = f'只讀到部分頁面({page["partial"]})' if page['partial'] else '可讀'
-        check = f'{read};路徑 {page["via"]}; HTTP {page["http_status"] or "未知"}'
+        check = f'{read};讀法 {page["route"]}'
         body = f'\n    JD 原文開始:\n{numbered.add(page["text"], "jd", u)}\n    JD 原文結束'
     else:
         check = (f'無法擷取;嘗試路徑 {page["via"] or "無"}; HTTP {page["http_status"] or "無回應"}; '
@@ -191,7 +191,7 @@ def prompt(rows, verdicts=None, notes=None, out_dir=None, resumes=None):
         selection_fields = (
             '  resume                上面履歷的 id\n'
             f'  lang                  JD 原文的語言,只能是 {langs} 其中一個\n'
-            '  why                   一句話:為什麼挑這份履歷\n')
+            '  why                   一句話:為什麼挑這份履歷(使用者會看到:稱呼他用「你」,產業縮寫第一次出現時附中文說明)\n')
     else:
         choices = '目前沒有已勾選的履歷。這輪照常判斷職缺,不選履歷、不選語言。'
         selection_fields = ''
@@ -549,11 +549,11 @@ def main():
             code = rc.returncode
         except (OSError, subprocess.SubprocessError) as e:   # 開不起來:照實寫進看板的回報
             code = 1
-            _report(f'可投遞夾重建失敗:{e}', '確認錯誤後再跑準備區', a.board)
+            _report(f'要寄的檔案重做失敗:{e}', '確認錯誤後再跑準備區', a.board)
         if code:
-            _report(f'可投遞夾重建失敗(結束碼 {code})', '在「正在準備」按「看紀錄」確認後重跑', a.board)
+            _report(f'要寄的檔案重做失敗(結束碼 {code})', '在「正在準備」按「看紀錄」確認後重跑', a.board)
         msg = (f'履歷準備完成:{cached_ready} 張沿用有效選擇並重新整理要寄的檔案'
-               if not code else f'可投遞夾重建失敗(結束碼 {code})')
+               if not code else f'要寄的檔案重做失敗(結束碼 {code})')
         _status({'phase':'failed' if code else 'done','t0':started,'n':len(rows),
                  'reselected':0,'ready':cached_ready,'reconcile_rc':code,
                  'finished_at':time.time(),'msg':msg})

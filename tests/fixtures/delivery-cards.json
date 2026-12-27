@@ -1172,13 +1172,13 @@
      "ds": "confirmed"
     }
    },
-   "problem": "驗收未通過：可投遞夾尚未由本模組建置驗收",
-   "confirm": "驗收未通過：可投遞夾尚未由本模組建置驗收",
+   "problem": "驗收未通過：要寄的檔案還沒做好、還沒驗收",
+   "confirm": "驗收未通過：要寄的檔案還沒做好、還沒驗收",
    "status": {
     "issues": [
      {
       "jid": "https://rules.example/closed-later",
-      "msg": "可投遞夾尚未由本模組建置驗收",
+      "msg": "要寄的檔案還沒做好、還沒驗收",
       "kind": "files"
      }
     ]

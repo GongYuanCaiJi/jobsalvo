@@ -13,11 +13,13 @@
 import glob, os, re, sys, threading
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+if __name__ == '__main__':
+    import venv_python
+    venv_python.ensure()
 import card, interview_bank as ib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STYLE = os.path.join(HERE, 'interview_sheet.css')
-DIVIDER = '──────'
 KEYS = '【要點】'
 GLANCE = 90      # 沒有分界的題,逐字稿不超過這個字數才整份放進速查表
 
@@ -29,7 +31,7 @@ def _job(data, job_id):
 def _split(script):
     """逐字稿 → (一句話, 要點, 完整回答的 Markdown)。分界線之前的段落,【要點】開頭的是要點,其餘是一句話。
     小標 ## 降成粗體行,不跟題目標題搶層級。"""
-    parts = re.split(r'\n\s*' + DIVIDER + r'\s*\n', '\n' + str(script or '').strip() + '\n', maxsplit=1)
+    parts = re.split(r'\n\s*' + ib.DIVIDER + r'\s*\n', '\n' + str(script or '').strip() + '\n', maxsplit=1)
     head, rest = (parts[0].strip(), parts[1].strip()) if len(parts) == 2 else ('', parts[0].strip())
     paras = [p.strip() for p in re.split(r'\n\s*\n', head) if p.strip()]
     kw = ' '.join(p[len(KEYS):].strip() for p in paras if p.startswith(KEYS))

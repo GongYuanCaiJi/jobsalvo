@@ -608,7 +608,7 @@ class NoBypass(unittest.TestCase):
     @staticmethod
     def other_prompts():
         """目前仍使用這組安檢門的流程指示。"""
-        page = {'readable': True, 'partial': '', 'via': 'direct', 'http_status': 200, 'text': '資料工程師', 'why': ''}
+        page = {'readable': True, 'partial': '', 'via': 'direct', 'http_status': 200, 'route': 'direct: 讀到,HTTP 200', 'text': '資料工程師', 'why': ''}
         return {'suggest_cats': [__import__('suggest_cats').prompt('/tmp/x.json', {}, [])],
                 'customize': [__import__('customize').build_prompt(A, '資料工程師', [], [], '/tmp/r.json', 'JD')],
                 'prepare': [__import__('cut_tailor').prompt(

@@ -198,28 +198,11 @@ class ChromeTestDoor(dev_browser.chrome_door.EgoDoor):
             on_open(opened)
         return opened
 
-    def follow_page(self, tab_id):
-        page_id = self._page_id(tab_id)
-        self.workspace['page'] = self.bench._page_labels[page_id]
-        self.bench._page_id = page_id
-        return self.agent_page_id(self.workspace['page'])
-
     def read_page(self, tab_id):
         return self.bench._read_form(self._page_id(tab_id))
 
     def fill_fields(self, tab_id, items):
         return self.bench._fill_fields(self._page_id(tab_id), items)
-
-    def read_profile_page(self, tab_id):
-        return self.bench.read_profile_page(self._page_id(tab_id))
-
-    def read_profile(self, url, _board=None):
-        target = urlsplit(url)
-        page_id = next((key for key, current in self.bench._page_urls.items()
-                        if current == url or urlsplit(current).path == target.path), None)
-        if page_id is None:
-            raise ValueError(f'測試台沒有這個網址：{url}')
-        return self.read_profile_page(self.agent_page_id(self.bench._page_labels[page_id]))
 
     def read_workspace_pages(self):
         return self._open_pages()
@@ -249,13 +232,6 @@ class ChromeTestDoor(dev_browser.chrome_door.EgoDoor):
                          'error': dev_browser.chrome_door.NO_TAB_LABEL,
                          'screenshot_error': dev_browser.chrome_door.NO_TAB_LABEL})
         return dev_browser.chrome_door.workspace_pages(tabs)
-
-    def read_pages(self, urls, board=None, ready=None):
-        return [self.read_profile(url, board) for url in urls]
-
-    def reload_profile_page(self, tab_id, url=None):
-        page_id = self._page_id(tab_id)
-        self.bench.reload_page(page_id, url or self.bench._page_urls[page_id])
 
     def shot(self, tab_id, path, quote=''):
         return self.bench.screenshot(self._page_id(tab_id), path, quote)

@@ -694,6 +694,35 @@ def _revert(old, reason):
     return old
 
 
+def working(fb):
+    """停在「正在客製」的每一份:[(哪張卡, 那一筆紀錄)]。"""
+    return [(url, entry) for url, m in fb.items() if isinstance(m, dict)
+            for entry in (m.get('custom_docs') if isinstance(m.get('custom_docs'), dict) else {}).values()
+            if isinstance(entry, dict) and entry.get('status') == 'working']
+
+
+def settle_board(board, status):
+    """客製途中行程被殺、重開機:那一輪不在跑了,停在「正在客製」的每一份照沒做成收掉,原因寫在卡上並回報(他按停止的不回報)。
+    status():客製現在的進度;在看板鎖裡才讀,剛開跑的那一輪先寫了進度才動卡,不會被當成斷掉的。"""
+    import delivery_core
+    cut = []
+
+    def put(parts):
+        st = status() or {}
+        rows = [] if st.get('running') else working(parts['fb'])
+        if not rows:
+            return bd.SKIP
+        why = delivery_core.cut_by(st)
+        titles = {j.get('id'): card.name(j) for j in parts['data'].get('jobs') or []}
+        for url, entry in rows:
+            _revert(entry, f'客製沒跑完({why})')
+            if why == delivery_core.CUT:
+                cut.append((url, titles.get(url) or url, dict(entry)))
+    bd.rewrite(put, bd.target(board), 'customize')
+    for url, title, entry in cut:
+        _report_invalid(board, url, title, entry, entry['error'])
+
+
 def main():
     ap = argparse.ArgumentParser(description='客製履歷與附件')
     ap.add_argument('--board', default=bd.LIVE)

@@ -301,23 +301,7 @@ def status(board=None):
         if version:
             for row in entry.get('sync_visuals') or []:
                 if isinstance(row, dict) and row.get('evidence') == version:
-                    visible = dict(row)
-                    visible.pop('page_snapshots', None)
-                    if not isinstance(visible.get('pages_compared'), list) or (
-                            not visible.get('pages_compared')
-                            and (visible.get('before_pages') or visible.get('after_pages'))):
-                        before, after = visible.get('before_pages') or {}, visible.get('after_pages') or {}
-                        pages = []
-                        for tab_id in dict.fromkeys([*before, *after]):
-                            old = (before.get(tab_id) or {}).get('page') or {}
-                            new = (after.get(tab_id) or {}).get('page') or {}
-                            old_url, new_url = str(old.get('url') or ''), str(new.get('url') or '')
-                            pages.append({'page_tab_id': str(tab_id), 'page_url': new_url or old_url,
-                                          'before_url': old_url, 'after_url': new_url})
-                        visible['pages_compared'] = pages
-                    for key in ('before_pages', 'after_pages', 'saved_pages', 'restored_pages', 'persisted_pages'):
-                        visible.pop(key, None)
-                    visuals.append(visible)
+                    visuals.append(sync_records.shown(row))
         out.append({'platform': p, 'lang': lang, 'variant': v, 'state': st, 'url': entry['read'],
                     'board_error': board_error,
                     'confirmation_pending': bool(st == 'ok' and shared
@@ -388,8 +372,8 @@ def is_file_url(value):
 
 def _safe_page_url(value):
     value = str(value or '').strip()
-    if value.startswith(('http://localhost', 'http://127.0.0.1', 'http://[::1]')):
-        return True
+    if value.startswith('http://'):
+        return _host(value) in ('localhost', '127.0.0.1', '::1')
     return value.startswith('https://') and bool(_host(value))
 
 

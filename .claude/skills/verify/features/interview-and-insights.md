@@ -24,7 +24,7 @@ Preconditions: 副本有可用的面試資料或答案記錄，面試分頁和�
 - `I3`: 點同一題 summary 上的 `[data-ivstage="<題目 id>"]`，出現 `#ivstmenu` 四個 `[data-ivst-set]`；選任一項會寫入題庫，所以按 `Esc` 關閉。按 `[data-ivview="bank"]` 到題庫頁，按 `[data-ivnew="1"]`，在 `#ive-t` 填唯一測試題後按 `[data-ivesave]`：`#snack` 顯示「存好了」，題庫多一個 `[data-ivedit]`；按這題的 `[data-ivedit="<題目 id>"]`，在編輯視窗按 `[data-ivedel]`，題目消失、題數回到原本。點 `[data-tab="sent"]`，展開 `#funnel > summary.fn-sum`，出現 `.fn-t`。完成時題庫沒有新增題目，漏斗數字可讀。
 - `I4`: 在有面試時間的單場頁記下 `.iv-round` 個數。按 `.iv-round-acts [data-ivround][data-ivat=""]`，填 `#ivr-date`、`#ivr-time`，用 `selectOption` 選 `#ivr-how`（下拉選單），按 `#rzmodal [data-ivrsave]`，提示「面試時間記好了」。重新整理後 `.iv-round` 多一個，新的那輪 `.iv-round-t` 顯示剛填的日期、時間和方式。按該輪的 `[data-ivround]`，編輯視窗帶出同樣三個值；按 `[data-ivrdel]`，提示「刪掉這一輪了」。重新整理後 `.iv-round` 回到原個數。
 - `I5`: 記下單場頁題目數和第一個 `[data-ivlink]` 所在的 `[data-ivsrcgrp]`。按它，題目數少 1，`#snack.on` 顯示「從這場拿掉了」；在提示消失前按 `.snack-undo`。重新整理後題目數回到原值，同一個 `[data-ivlink]` 回到原本的 `[data-ivsrcgrp]`。
-- `I6`: 在單場頁按 `button[data-ivsheet]`，等 `#rzmodal` 出現 `iframe.iv-sheet-frame` 且 `#ivsheet-wait` 消失；「下載 PDF」「開啟 PDF」兩個連結的 `href` 都是 `/api/iv/pack?job=<職缺網址>`。只看不下載，按 `.rzm-x` 關閉。PDF 內容含答案，遮罩沒有驗證過能蓋住 iframe 裡的畫面，這個視窗不截圖，在 `verification-notes.txt` 用文字記下按鈕和連結。
+- `I6`: 在單場頁按 `button[data-ivsheet]`，等 `#rzmodal` 出現 `iframe.iv-sheet-frame` 且 `#ivsheet-wait` 消失；「下載 PDF」「開啟 PDF」兩個連結的 `href` 都是 `/api/iv/pack/<編號>`。只看不下載，按 `.rzm-x` 關閉。PDF 內容含答案，遮罩沒有驗證過能蓋住 iframe 裡的畫面，這個視窗不截圖，在 `verification-notes.txt` 用文字記下按鈕和連結。
 
 Evidence: 面試摘要、答案區前後畫面、職缺卡片 ID、計數與結果摘要；答案證據只保留欄位名和狀態，隱私遮罩依主 skill Evidence。`.iv-round-w` 是面試地點備註，常含對方窗口姓名電話，截圖要遮；已投出漏斗的「履歷」列顯示履歷版本名，用遮罩截圖的 `text` 遮掉。
 
@@ -36,5 +36,5 @@ Evidence: 面試摘要、答案區前後畫面、職缺卡片 ID、計數與結�
 
 - Files: `board/board.js`、`tools/board_server.py`、`tools/iv_sheet.py`。
 - Sync commit: `90a486a`。
-- Break: 面試資料視窗的連結改指 `/api/iv/sheet`（`ivOpenSheet` 的網址）。Fails at **I6**：「下載 PDF」「開啟 PDF」的 `href` 不是 `/api/iv/pack?job=<職缺網址>`。
+- Break: 面試資料視窗的連結改指 `/api/iv/sheet`（`ivOpenSheet` 的網址）。Fails at **I6**：「下載 PDF」「開啟 PDF」的 `href` 不是 `/api/iv/pack/<編號>`。
 - Break: 「刪掉這一輪」只跳提示不刪（`data-ivrdel` 處理不送 `ivPost`）。Fails at **I4**：重新整理後輪數沒回到原本。

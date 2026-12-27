@@ -14,7 +14,7 @@ import agent_report as ar      # noqa: E402
 import board_doc      # noqa: E402
 import agent_run               # noqa: E402
 
-U = 'https://www.104.com.tw/job/911o4'
+U = 'https://www.104.com.tw/job/abc'
 
 
 class Report(unittest.TestCase):
@@ -71,11 +71,8 @@ class Report(unittest.TestCase):
 
     def test_every_agent_prompt_carries_the_report_rule(self):
         for model in ('main', 'alt'):
-            argv, _ = agent_run.argv_for(model, 'P', '/repo')
-            # codex 的 prompt 從 stdin 餵(prompt_stdin);command-code 還在參數裡
-            prompt = argv[argv.index('-p') + 1] if model == 'alt' else agent_run.prompt_stdin(model, 'P')
-            self.assertIn('agent_report.py', prompt)
-        fed = agent_run.prompt_stdin('main', 'P', browser=agent_run.lean(True), chrome=True)
+            self.assertIn('agent_report.py', agent_run.prompt_stdin(model, 'P'))
+        fed = agent_run.prompt_stdin('main', 'P', browser=agent_run.lean(), chrome=True)
         self.assertIn('agent_report.py', fed)
 
     def test_website_task_prompt_omits_the_shared_report_rule(self):
@@ -115,9 +112,6 @@ class Resolve(unittest.TestCase):
         self.assertEqual(sum(1 for it in box if it.get('done')), keep)
         self.assertEqual({it['msg'] for it in box if not it.get('done')}, {'還開著', '新的一則'})
         self.assertIn('2026-01-28', {it['done'] for it in box if it.get('done')})     # 留的是最近處理的
-
-if __name__ == '__main__':
-    unittest.main()
 
 
 class RunControl(unittest.TestCase):

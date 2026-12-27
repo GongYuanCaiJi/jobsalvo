@@ -41,7 +41,7 @@ KEEP = 30                     # 每張卡留最近幾輪(local policy:舊的證�
 ROUND = re.compile(r'^\d{8}-\d{6}-\d{6}-[a-z0-9_]+-[a-z0-9_-]+$')
 FILE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]*$')
 _CLOCK, _LAST = threading.Lock(), [datetime.datetime.min]
-_OPEN = weakref.WeakSet()      # 還被拿著的 Round
+_OPEN: weakref.WeakSet = weakref.WeakSet()      # 還被拿著的 Round
 
 
 def _tick():
@@ -68,26 +68,54 @@ def card_dir(url, board=None):
     return os.path.join(root(board), card_identity.card_id_from_url(url))
 
 
-def round_dir(card_id, round_id, board=None):
-    """看板來源連結只接受證據夾裡格式正確的一輪。"""
-    if not re.fullmatch(r'[0-9a-f]{12}', str(card_id or '')) or not ROUND.fullmatch(str(round_id or '')):
+FLOWS = {'fill': '填表或送出', 'progress': '查應徵進度', 'find': '找職缺', 'add': '貼網址加入', 'sync': '同步平台履歷'}
+# 檔名開頭 → 看板上的說明;順序就是列出的順序(先看指示和 agent 交了什麼,再看程式讀到的)
+FILES = (('instruction', '程式給 agent 的指示'), ('handoff', 'agent 交的交件單'), ('sheet', 'agent 交的交件單'),
+         ('agent', 'agent 的動作紀錄'), ('snapshot-before', '改前程式讀到的字'), ('snap-before', '改前截圖'),
+         ('snapshot-after', '改後程式讀到的字'), ('snap-after', '改後截圖'), ('page', '程式讀到的字'), ('shot', '截圖'),
+         ('field', '那一格的截圖'), ('events', '照時間排的流水帳'))
+
+
+def what_is(name):
+    """證據夾裡一個檔是什麼:(列第幾個, 說明)。"""
+    return next(((order, words) for order, (stem, words) in enumerate(FILES) if name.startswith(stem)),
+                (len(FILES), '截圖' if name.lower().endswith(('.png', '.jpg', '.jpeg')) else ''))
+
+
+def title(round_id):
+    """夾名 → 看板上那一輪的標題:哪一天幾點、哪一種工作。"""
+    day, clock, _micro, flow, _stage = round_id.split('-', 4)
+    return f'{day[:4]}-{day[4:6]}-{day[6:]} {clock[:2]}:{clock[2:4]} {FLOWS.get(flow, flow)}'
+
+
+def round_dir(card, round_id, board=None):
+    """看板「開啟這輪證據」開的那一夾:先找那張卡自己的,沒有就找夾名寫的那個流程的(填表、查應徵進度、找缺的搜尋、同步)。
+    card 是網址;舊版的網站筆記存的是卡 id。不在了、格式不對回 None。"""
+    if not ROUND.fullmatch(str(round_id or '')):
         return None
-    base = os.path.realpath(root(board))
-    folder = os.path.realpath(os.path.join(base, card_id, round_id))
-    if os.path.commonpath((base, folder)) != base or not os.path.isdir(folder):
-        return None
-    return folder
+    card = str(card or '')
+    own = os.path.join(root(board), card) if re.fullmatch(r'[0-9a-f]{12}', card) else card_dir(card, board)
+    return _round_in(own, round_id) or flow_round_dir(round_id.split('-')[3], round_id, board)
 
 
 def flow_round_dir(flow, round_id, board=None):
     """流程共用證據輪次的目錄；只接受格式正確且位於流程資料夾內的輪次。"""
+    return _round_in(flow_dir(flow, board), round_id)
+
+
+def _round_in(home, round_id):
     if not ROUND.fullmatch(str(round_id or '')):
         return None
-    base = os.path.realpath(flow_dir(flow, board))
+    base = os.path.realpath(home)
     folder = os.path.realpath(os.path.join(base, str(round_id)))
     if os.path.commonpath((base, folder)) != base or not os.path.isdir(folder):
         return None
     return folder
+
+
+def platform_round_dir(round_id, board=None):
+    """拍過平台履歷頁的那一輪的目錄:同步那一輪拍的,或填表那一輪發來的(fill._publish_fixed);sync_profiles 是同步改寫前的舊名字。"""
+    return next(filter(None, (flow_round_dir(flow, round_id, board) for flow in ('sync', 'fill', 'sync_profiles'))), None)
 
 
 def flow_dir(flow, board=None):
@@ -252,14 +280,14 @@ class Round:
 
 
 def _pointed_at(board=None):
-    """還有人指著的那幾輪(回一個「這一輪的夾名有沒有人指著」的函式):看板文字(題目、卡上、回報附的截圖)
-    和平台履歷登記檔(同步版本、看過了的版本、清單附的證據)。這是「誰還指著這一輪」唯一回答的地方。
+    """還有人指著的那幾輪(回一個「這一輪的夾名有沒有人指著」的函式):看板文字(題目、卡上記的那幾輪、回報附的截圖)、
+    平台履歷登記檔(同步版本、看過了的版本、清單附的證據)、網站筆記。這是「誰還指著這一輪」唯一回答的地方。
     任何一邊讀不到就丟例外:分不出哪幾輪還有人用。"""
     import board_doc as bd
     import profile_registry
-    text = bd.read_doc(bd.target(board))
-    registry = json.dumps(profile_registry.load(), ensure_ascii=False)
-    return lambda name: name + '/' in text or name in registry
+    import website_notes
+    text = bd.read_doc(bd.target(board)) + json.dumps([profile_registry.load(), website_notes.all_notes()], ensure_ascii=False)
+    return lambda name: name in text
 
 
 def _prune(home, board=None):
@@ -331,7 +359,7 @@ def path(url, rel, board=None):
     home = flow_dir('sync', board) if url == SYNC_PROFILES_REF else card_dir(url, board)
     p = os.path.join(home, parts[0], parts[1])
     if not os.path.isfile(p) and url != SYNC_PROFILES_REF:
-        # 填表那一輪的截圖在填表流程的證據夾(拍照工具存的位置),跟 /api/sync-evidence 同一條退路
+        # 填表那一輪的截圖在填表流程的證據夾(拍照工具存的位置),跟 round_dir 同一條退路
         folder = flow_round_dir('fill', parts[0], board)
         p = os.path.join(folder, parts[1]) if folder else ''
     return p if p and os.path.isfile(p) else None

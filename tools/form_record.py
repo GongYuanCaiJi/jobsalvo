@@ -89,7 +89,7 @@ def redo(fb, k, today=None):
     if all(users(fb, k).values()):
         _bank(fb).remove(e)
         return
-    for kk in ('zh', 'why', 'inf', 'at', 'tr', 'pjw'):
+    for kk in ('zh', 'why', 'inf', 'at', 'tr', 'pjw', 'rv'):
         e.pop(kk, None)
     e['v'] = ''
     e['redo'] = today or _today()
@@ -133,11 +133,14 @@ def _reads_cjk(lang):
     return str(lang or 'zh').split('-')[0].lower() in ('zh', 'ja', 'ko')
 
 
+def lang_name(lang):
+    return {'zh': '中文', 'en': '英文', 'ja': '日文', 'ko': '韓文'}.get(lang.split('-')[0].lower(), lang)
+
+
 def lang_words(lang=None):
     """(他看得懂的語言, 另一套文字) 在訊息裡怎麼叫。中文使用者:中文、英文。"""
     lang = lang or read_lang()
-    read = {'zh': '中文', 'en': '英文', 'ja': '日文', 'ko': '韓文'}.get(lang.split('-')[0].lower(), lang)
-    return read, ('英文' if _reads_cjk(lang) else '原文')
+    return lang_name(lang), ('英文' if _reads_cjk(lang) else '原文')
 
 
 def needs_translation(s, lang=None):
@@ -189,7 +192,7 @@ def _answer(fb, url, x, prev_k, today):
         e = _entry(fb, x['k'])
         if e is not None:
             if 'v' in x and v != e.get('v', ''):
-                raise ValueError(f"{x['k']} 答案庫裡是 {e.get('v')!r},這張給的是 {v!r}。"
+                raise ValueError(f"{x['k']} 常用答案裡是 {e.get('v')!r},這張給的是 {v!r}。"
                                  "要用庫裡的就不要給值;答案真的不一樣就換一個 k 開新的一條。")
             _absorb(e, x)
             return e
@@ -234,26 +237,37 @@ def add_inferred(fb, q, v, why, today=None, **scope):
     return e
 
 
-def apply_record(fb, url, plat, fields, at=None, today=None):
-    """純函式版(測試用):把一張表單記進 fb。回傳這次新開的 k 清單。"""
+def other_version(e, version):
+    """這條答案是 agent 照別份履歷推的、還沒有人判斷過也合這一份(version:這張要寄的那一份)。
+    沒記 rv 的(他自己寫的、以前留下的)不分履歷。"""
+    return bool(version and e.get('rv') and version not in e['rv'])
+
+
+def apply_record(fb, url, plat, fields, at=None, today=None, version=None):
+    """純函式版(測試用):把一張表單記進 fb。回傳這次新開的 k 清單。
+    version:這張要寄的是哪一份履歷。agent 這次寫的答案記 rv(照哪幾份履歷判過合用),換一份履歷的卡不會直接套用(#441)。"""
     today = today or _today()
     cur = fb.setdefault(url, {})
     old = cur.get('form') or {}
     if old.get('lock'):
         raise ValueError('這張表單已鎖(已投遞),是送出時的紀錄,不能改。')
     prev = {x.get('q'): x.get('k') for x in old.get('f', []) if x.get('k')}
-    before = {e.get('k') for e in _bank(fb)}
+    before = {e.get('k'): e.get('v') for e in _bank(fb)}
     out = []
     for x in fields:
         src = x.get('src') or 'bank'
         if src in ('rz', 'skip'):
             if x.get('k'):
-                raise ValueError(f"{src} 欄位不能有 k:{x.get('q')!r}(有 k 就是答案,答案在答案庫)")
+                raise ValueError(f"{src} 欄位不能有 k:{x.get('q')!r}(有 k 就是答案,答案在常用答案)")
             out.append({kk: x[kk] for kk in PLAIN_FIELD if kk in x})
             continue
         if src not in ('bank', 'new'):
             raise ValueError(f"src 要是 rz / skip / bank 其中之一:{x.get('q')!r}")
         e = _answer(fb, url, x, prev.get(x.get('q')), today)
+        if version and (e['k'] not in before or before[e['k']] != e.get('v')):
+            e['rv'] = [version]
+        elif other_version(e, version):
+            e['rv'].append(version)
         y = {'q': x['q'], 'src': 'bank', 'k': e['k']}
         for kk in ('qz', 'opt', 'lim', 'choice'):
             if x.get(kk): y[kk] = x[kk]
@@ -300,7 +314,7 @@ def validate(fb, urls):
     ks = [e.get('k') for e in _bank(fb)]
     dup = sorted({k for k in ks if ks.count(k) > 1})
     if dup:
-        bad.append(f'答案庫有重複的 k:{dup}')
+        bad.append(f'常用答案有重複的 k:{dup}')
     have = set(ks)
     for url, f in _forms(fb):
         if url not in urls:
@@ -312,10 +326,10 @@ def validate(fb, urls):
             elif src == 'bank':
                 # 已投遞的那條可以被他從答案庫刪掉(送出時的原字在流水帳);還沒送出的一定要找得到答案
                 if x.get('k') not in have and not f.get('lock'):
-                    bad.append(f'{url}「{q}」指的 {x.get("k")} 答案庫裡沒有')
+                    bad.append(f'{url}「{q}」指的 {x.get("k")} 常用答案裡沒有')
                 extra = sorted(set(x) - set(BANK_FIELD))
                 if extra:
-                    bad.append(f'{url}「{q}」表單上帶了 {extra}(答案只能放答案庫)')
+                    bad.append(f'{url}「{q}」表單上帶了 {extra}(答案只能放常用答案)')
             elif x.get('k'):
                 bad.append(f'{url}「{q}」是 {src} 卻有 k')
             if x.get('refill') and f.get('lock'):
@@ -557,9 +571,13 @@ def find_shared(fb):
     return form_record_state.find_shared(fb)
 
 
-def shared_text(fb):
-    """find_shared 排成給人(和 agent)讀的字:填新表單前先讀的那一份。"""
+OTHER_VERSION = '照另一份履歷寫的，跟這張要寄的履歷合不合由你判斷：合就照用，不合就照這張的履歷重寫成新的一條'
+
+
+def shared_text(fb, version=None):
+    """find_shared 排成給人(和 agent)讀的字:填新表單前先讀的那一份。照別份履歷寫的那幾條註明(version:這張要寄的那一份)。"""
     return '\n'.join(f"k={json.dumps(e['k'])}: {e.get('q')}\n   中文 {e.get('zh') or e.get('v')!r}\n   送出 {e.get('v')!r}\n   source_hash {answer_fingerprint(e)}"
+                     + (f'\n   {OTHER_VERSION}' if other_version(e, version) else '')
                      for e in find_shared(fb))
 
 

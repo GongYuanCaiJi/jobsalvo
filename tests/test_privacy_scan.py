@@ -37,6 +37,24 @@ class PrivacyScan(unittest.TestCase):
                 mock.patch.object(ps, 'all_lines', return_value=[('ok.md', 1, '乾淨')]):
             self.assertEqual(ps.main(), 0)
 
+    def test_a_file_with_a_chinese_name_is_scanned_too(self):
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        with open(os.path.join(root, '面試.md'), 'w', encoding='utf-8') as f:
+            f.write('第一行\n給 Doe 的信\n')
+        for args in (('init', '-q'), ('add', '-A')):
+            ps.git('-C', root, *args)
+        pats, _ = ps.words(self.words_file('Doe\n'))
+        self.assertEqual([(f, n) for f, n, _w, _l in ps.scan_lines(ps.all_lines(root), pats)], [('面試.md', 2)])
+
+    def test_a_draft_file_can_be_checked_before_it_is_sent(self):
+        path = self.words_file('Doe\n')
+        for text, code in (('給 Doe 的回覆', 1), ('寄到 someone@example.test', 1), ('乾淨的草稿', 0)):
+            with mock.patch.object(sys, 'argv', ['privacy_scan.py', self.words_file(text), '--words', path]):
+                self.assertEqual(ps.main(), code, text)
+        # 沒有字詞清單就不能確定安全,草稿不算過
+        with mock.patch.object(sys, 'argv', ['privacy_scan.py', self.words_file('乾淨'), '--words', path + '-none']):
+            self.assertEqual(ps.main(), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

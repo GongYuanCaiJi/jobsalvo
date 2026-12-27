@@ -120,10 +120,6 @@ class Plan(unittest.TestCase):
         self.assertEqual(plan['observed'][0]['now'], 'Alex Chen')
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class ExistingPageValues(unittest.TestCase):
     def test_existing_value_different_from_answer_is_kept_as_an_observation(self):
         page = {'url': U, 'fields': [{'label': 'What is your nationality?', 'type': 'text', 'value': 'Taipei'}]}

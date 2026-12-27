@@ -38,8 +38,8 @@ class AgentResult:
     status: str
     returncode: object = None
     pid: object = None
-    reason: str = None
-    agent_id: str = None
+    reason: str | None = None
+    agent_id: str | None = None
 
     @property
     def ok(self):
@@ -110,7 +110,7 @@ def report_rule():
      '已經解決的不用報。要回報時:'
      f'`python3 {cf.tool("agent_report.py")} --from {source} --job <職缺網址,沒有就不給> --need "<他要做什麼>" --url <他要去處理的那一頁網址> "<發生了什麼>"`'
      + ('(--from 照抄,是程式給的)' if src else '') + '。'
-     '--url 要給能直接處理的頁面。用繁體中文、白話、一句講清楚。\n\n')
+     '--url 要給能直接處理的頁面。用繁體中文、白話、一句講清楚,不寫程式名稱、不貼 JSON。\n\n')
 
 # 使用者在看板上撥的開關(__agentfree__):要不要放手讓 agent 自己決定派幾隻。
 # 放在這裡而不是各支 prompt 裡各接一次:這裡是派工的唯一入口,一處寫完,找缺、判斷、
@@ -133,7 +133,7 @@ CODEX_CONFIG = None          # None:codex 實際讀的那份($CODEX_HOME/config.
 def _codex_home():
     return os.environ.get('CODEX_HOME') or os.path.expanduser('~/.codex')
 
-def lean(chrome=False):
+def lean():
     """派 codex 時只開這一輪用得到的工具。全域設定可能掛了十幾個 MCP 和外掛,agent 一開頭會照全域指示
     先去啟用它們、讀操作手冊、翻 repo,啟動慢到拖垮整輪。這裡把 MCP 全關、外掛全關(要開網頁的 agent 用終端機跑 ego-browser,也不需要外掛)。
     hooks 也關:全域 hooks 多半是規劃文件、壓縮 context 這類輔助,開著的話每一輪開頭都會被塞跟這些流程無關的指示。
@@ -181,7 +181,7 @@ def codex_skills():
 CLAUDE_SETTINGS = '~/.claude/settings.json'
 
 
-def claude_lean(chrome=False):
+def claude_lean():
     """跟 lean 同一件事,給 claude -p:使用者自己裝的 MCP、外掛、hooks、自動記憶這一輪都不載入,內建工具(含網頁搜尋)照常。
     --safe-mode 連使用者的 CLAUDE.md、skills、輸出風格都關:那些是寫給使用者自己的 agent 的,不是這一輪的材料(#831);
     登入、模型、權限、內建工具照常。"""
@@ -240,21 +240,16 @@ def rules_for(model=None, browser=None, board=None, web=True, *, website_task=No
 
 
 def prompt_stdin(model, prompt, browser=None, board=None, web=True, chrome=False, website_task=None):
-    """要從 stdin 餵的完整 prompt(規矩 + 任務);prompt 放在指令參數裡的執行環境(command-code)回 None。"""
-    agent = _agent_entry(model)
-    if _runtime(agent)[0] not in ('claude-code', 'codex'):
-        return None
-    return rules_for(agent, bool(chrome), board, web, website_task=website_task) + prompt
+    """要從 stdin 餵的完整 prompt(規矩 + 任務)。"""
+    return rules_for(_agent_entry(model), bool(chrome), board, web, website_task=website_task) + prompt
 
 
-def argv_for(model, prompt, repo, effort=None, browser=None, resume=None, board=None, web=True,
+def argv_for(model, prompt, repo, effort=None, browser=None, resume=None, web=True,
              chrome=False, output_last_message=None):
     """回 (argv, cwd)。model 可為設定清單項目、項目 id 或舊的 main/alt 選擇器。
-    codex、claude-code 的 prompt 不在 argv 裡,由 prompt_stdin 給。"""
+    prompt 不在 argv 裡,由 prompt_stdin 給。"""
     agent = _agent_entry(model)
     effort = effort or agent.get('effort') or 'max'
-    has_browser = bool(chrome)
-    prompt = rules_for(agent, has_browser, board, web) + prompt
     rt, m = _runtime(agent)
     if rt not in RUNTIMES:
         raise ValueError(f'不支援的 agent 執行環境: {rt}')
@@ -270,13 +265,14 @@ def argv_for(model, prompt, repo, effort=None, browser=None, resume=None, board=
                 + (["--model", m] if m else [])
                 + (["--resume", resume] if resume else ["--session-id", str(uuid.uuid4())])
                 + ([] if web else ["--disallowedTools", "WebSearch,WebFetch"])
-                + _claude_browser(bool(has_browser or chrome))
+                + ["--no-chrome"] + claude_lean()      # ego 用終端機共用;不載入 Claude in Chrome
                 + ["--disable-slash-commands"], repo)      # 跟 codex 的 skills.config 一樣:這台電腦裝的 skill 不列給 agent
     if rt == 'command-code':
         if browser or resume or chrome:
             raise ValueError('Command Code 不支援瀏覽器或接續既有對話')
         tools = ['--tools-all'] if web else []
-        return (["command-code", "-p", prompt] + (["-m", m] if m else []) + ["--effort", effort,
+        # -p 後面沒有字時,Command Code 從 stdin 讀 prompt(它的 headless 文件「Piped stdin」),理由跟 claude 一樣
+        return (["command-code", "-p"] + (["-m", m] if m else []) + ["--effort", effort,
                 "--skip-onboarding", "-t"] + tools + ["--yolo", "--max-turns", "500"], repo)
     # codex:prompt 從 stdin 餵(引數寫 -),跟 claude 同一個理由:裡面有履歷和個資,ps 看得到,太長也會超過上限。
     # --json:紀錄是一行一個事件,成敗、對話 id 都看事件,不在全文找字(#109)。
@@ -284,7 +280,7 @@ def argv_for(model, prompt, repo, effort=None, browser=None, resume=None, board=
              "-c", f'tools.web_search={str(bool(web)).lower()}']
     if agent.get('speed') == 'fast':
         common += ["-c", 'service_tier="priority"']
-    common += browser or lean(chrome)
+    common += browser or lean()
     if output_last_message:
         common += ['--output-last-message', output_last_message]
     if resume:
@@ -292,11 +288,6 @@ def argv_for(model, prompt, repo, effort=None, browser=None, resume=None, board=
                 "--skip-git-repo-check", "-"], repo)
     return ([codex_bin() or "codex", "exec"] + common + ["-s", "danger-full-access", "--skip-git-repo-check",
             "-C", repo, "-"], None)
-
-def _claude_browser(on):
-    """ego 用終端機共用;不載入 Claude in Chrome。"""
-    return ['--no-chrome'] + claude_lean(chrome=on)
-
 
 RUNTIMES = ('codex', 'command-code', 'claude-code')
 
@@ -386,16 +377,14 @@ def agent_env(board, argv=(), *said, chrome=False):
 def launch(prompt, outfile, repo, model='main', effort=None, browser=None, resume=None, board=None,
            web=True, chrome=False, append=False, output_last_message=None):
     agent = _agent_entry(model)
-    argv, cwd = argv_for(agent, prompt, repo, effort, browser, resume, board, web, chrome,
+    argv, cwd = argv_for(agent, prompt, repo, effort, browser, resume, web, chrome,
                          output_last_message=output_last_message)
     fed = prompt_stdin(agent, prompt, browser, board, web, chrome)
-    # stdin 一定不能是開著的管線:CLI 看到會一直等「更多輸入」。要餵 prompt 就給一個檔,讀到尾就結束。
-    stdin = subprocess.DEVNULL
-    if fed is not None:
-        import tempfile
-        stdin = tempfile.TemporaryFile()
-        stdin.write(fed.encode('utf-8'))
-        stdin.seek(0)
+    # stdin 一定不能是開著的管線:CLI 看到會一直等「更多輸入」。給一個檔,讀到尾就結束。
+    import tempfile
+    stdin = tempfile.TemporaryFile()
+    stdin.write(fed.encode('utf-8'))
+    stdin.seek(0)
     with open(outfile, 'a' if append else 'w', encoding='utf-8') as log:
         try:
             _attempt_line(log, agent)
@@ -408,8 +397,7 @@ def launch(prompt, outfile, repo, model='main', effort=None, browser=None, resum
         except OSError as e:
             raise AgentStartError(e) from e
         finally:
-            if stdin is not subprocess.DEVNULL:
-                stdin.close()        # 子行程已經拿到自己那一份檔案描述子
+            stdin.close()            # 子行程已經拿到自己那一份檔案描述子
 
 CODEX_OWN_INSTRUCTIONS = ('AGENTS.md', 'AGENTS.override.md')
 
@@ -645,8 +633,9 @@ def _record(outfile, agent, index, started, result, prompt):
 def run(prompt, outfile, model=None, timeout=4*3600, chrome=False, *,
         browser_required=False, browser=None, resume=None, board=None, web=True,
         agent_id=None, on_start=None, launcher=None, waiter=None, report_from=None,
-        output_last_message=None, website_task=False):
+        output_last_message=None, website_task=False, once=False):
     """依序試用符合瀏覽器需求的 agent;只在 runtime 明確不可用時換手。
+    once:行程開起來過就不再派第二次(不重試、不換手),中途斷掉回 failed,不回 unavailable:送出那一輪可能已經按了送出(#895)。
     report_from:這一輪 agent 回報時的來源(程式給的,例如「代投」);agent 自己寫別的也照這個記(#316)。
     output_last_message:交件單存到哪裡;兩家都是最後一則訊息交件,換手到哪一家 prompt 都一樣。
     證據(#315):每一次派出去的指示(agent 實際收到的整段,含前綴)、跑完的動作紀錄都記進現在開著的那一輪(evidence.opened);
@@ -667,7 +656,8 @@ def run(prompt, outfile, model=None, timeout=4*3600, chrome=False, *,
         with evidence.activated(rnd):
             return _run(prompt, outfile, repo, timeout, browser_required=browser_required or chrome, browser=browser,
                         resume=resume, board=board, web=web, agent_id=agent_id, on_start=on_start,
-                        launcher=launcher, waiter=waiter, prepare=noted, output_last_message=output_last_message)
+                        launcher=launcher, waiter=waiter, prepare=noted, output_last_message=output_last_message,
+                        once=once)
     finally:
         if token is not None:
             _REPORT_FROM.reset(token)
@@ -676,7 +666,7 @@ def run(prompt, outfile, model=None, timeout=4*3600, chrome=False, *,
 
 
 def _run(prompt, outfile, repo, timeout, *, browser_required, browser, resume, board, web,
-         agent_id, on_start, launcher, waiter, prepare, output_last_message=None):
+         agent_id, on_start, launcher, waiter, prepare, output_last_message=None, once=False):
     browser_required = bool(browser_required)
     launch_agent = launcher or launch
     wait_for_agent = waiter or wait_done
@@ -729,7 +719,7 @@ def _run(prompt, outfile, repo, timeout, *, browser_required, browser, resume, b
                     _record(outfile, agent, index, started, result, task)
                     return result
                 _failure_line(outfile, agent, index, reason)
-                if reason == 'service' and agent.get('id') not in retried:
+                if reason == 'service' and not once and agent.get('id') not in retried:
                     # 服務端斷線多半一下就好:同一隻等一下再跑一次,不直接整件失敗
                     retried.add(agent.get('id'))
                     _record(outfile, agent, index, started, result, task)
@@ -738,7 +728,7 @@ def _run(prompt, outfile, repo, timeout, *, browser_required, browser, resume, b
                     continue
                 if reason == 'authentication':
                     _report_authentication(agent, index, board, outfile)
-                result = AgentResult('unavailable', result.returncode, result.pid,
+                result = AgentResult('failed' if once else 'unavailable', result.returncode, result.pid,
                                      reason=reason, agent_id=agent.get('id'))
             if result.ok and output_last_message and runtime == 'claude-code':
                 # 兩家交件同一種寫法:最後一則訊息就是交件單(codex 由 --output-last-message 存,claude 由程式從串流結果存)

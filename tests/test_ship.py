@@ -781,7 +781,7 @@ class PackageReconcile(unittest.TestCase):
             ('合併版不見', lambda: remove(ship.info(self.url)['merged']), '不見了'),
             ('沒有合併版', lambda: edit_info(lambda i: i.pop('merged')), '沒有合併版'),
             ('合併版列成個別檔', lambda: edit_info(lambda i: i.__setitem__('merged', i['files'][0])), '不能列為個別上傳檔'),
-            ('語言對不上', lambda: edit_info(lambda i: i.__setitem__('lang', 'en')), '可投遞夾裡是'),
+            ('語言對不上', lambda: edit_info(lambda i: i.__setitem__('lang', 'en')), '要寄的檔案裡是'),
             ('沒有檔案清單', lambda: edit_info(lambda i: i.__setitem__('files', [])), '沒有 ship.json'),
         ]
         for why, break_it, want in cases:
@@ -794,7 +794,7 @@ class PackageReconcile(unittest.TestCase):
                 got = ship.check(self.job, fb)
                 self.assertTrue(any(want in p for p in got), got)
         shutil.rmtree(cf.SHIP_DIR, ignore_errors=True)
-        self.assertEqual(ship.check(self.job, fb, migrate=False), ['可投遞夾還沒建'])
+        self.assertEqual(ship.check(self.job, fb, migrate=False), ['要寄的檔案還沒做好'])
 
     def test_a_card_switched_to_another_resume_is_not_built_until_rebuilt(self):
         # 他在卡上換了履歷、還沒重建:夾子裡是舊的那一份,要講出來;沒有夾子不算這一件(#448)
@@ -803,7 +803,7 @@ class PackageReconcile(unittest.TestCase):
         self.assertIsNone(ship.chosen_not_built(self.job, fb))
         built, lang = ship.resolve(self.job, fb)
         with mock.patch.object(ship, 'resolve', return_value=('another-' + str(built), lang)):
-            self.assertIn('可投遞夾裡是', ship.chosen_not_built(self.job, fb))
+            self.assertIn('要寄的檔案裡是', ship.chosen_not_built(self.job, fb))
             shutil.rmtree(cf.SHIP_DIR, ignore_errors=True)
             self.assertIsNone(ship.chosen_not_built(self.job, fb))
 
@@ -1116,10 +1116,6 @@ class ShipFiles(unittest.TestCase):
         self.assertEqual((fb[self.url]['sent_v'], fb[self.url]['sent_att']), ('en-general', ['letter', 'essay']))
         self.assertEqual(fb[self.url]['history'][-1],
                          {'event': 'resent', 'at': '2026-10-22', 'sent_v': 'zh-general', 'sent_att': ['letter']})
-
-
-if __name__ == '__main__':
-    unittest.main()
 
 
 class MergedPdf(unittest.TestCase):

@@ -26,7 +26,7 @@ permissions:
 jobs:
   fresh-mac:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: macos-latest
+    runs-on: macos-latest # hosted: 要在乾淨的 Mac 上測安裝,自己的主機不是
     timeout-minutes: 20
     env:
       JOBSALVO_INSTALL_NO_OPEN: '1'
@@ -50,8 +50,8 @@ jobs:
           set -e
           echo "$out"; echo "結束碼 $code"
           [ "$code" -ne 0 ] || { echo "❌ 沒有 agent 卻裝完了"; exit 1; }
-          echo "$out" | grep -q '沒有裝好、登入好的 agent' || { echo "❌ 沒講清楚要裝 agent"; exit 1; }
-          if echo "$out" | grep -q 'Traceback'; then echo "❌ 噴了錯誤堆疊"; exit 1; fi
+          grep -q '沒有裝好、登入好的 agent' <<<"$out" || { echo "❌ 沒講清楚要裝 agent"; exit 1; }
+          if grep -q 'Traceback' <<<"$out"; then echo "❌ 噴了錯誤堆疊"; exit 1; fi
           echo "✅ 停下來了,也講清楚要裝什麼"
       - name: 新人 2:裝好、登入好一個 agent → 一路裝完、看板起得來
         run: |
@@ -64,7 +64,8 @@ jobs:
           home="$RUNNER_TEMP/new2"
           JOBSALVO_HOME="$home" bash tools/install.sh 2>&1 | tee "$RUNNER_TEMP/install2.log"
           grep -q 'jobsalvo 已就緒' "$RUNNER_TEMP/install2.log" || { echo "❌ 沒有裝完"; exit 1; }
-          curl -fsS http://127.0.0.1:8899/api/health | tee /dev/stderr | grep -q '"app": "jobsalvo"'
+          health=$(curl -fsS http://127.0.0.1:8899/api/health); echo "$health"
+          grep -q '"app": "jobsalvo"' <<<"$health"
           curl -fsS http://127.0.0.1:8899/api/settings > "$RUNNER_TEMP/settings.json"
           python3 - "$RUNNER_TEMP/settings.json" <<'PY'
           import json, sys
@@ -73,7 +74,7 @@ jobs:
               print(('✅' if c['ok'] else ('ℹ️' if c.get('required') is False else '⚠️')), c['label'], '|', c['detail'])
           assert d['ok'], '環境檢查沒通過'
           PY
-          curl -fsS http://127.0.0.1:8899/ | grep -q '<title>jobsalvo</title>' || { echo "❌ 看板頁面打不開"; exit 1; }
+          grep -q '<title>jobsalvo</title>' <<<"$(curl -fsS http://127.0.0.1:8899/)" || { echo "❌ 看板頁面打不開"; exit 1; }
           echo "✅ 裝完、看板起來了、設定頁與環境檢查正常"
       - name: 新人 2 反安裝:看板停掉、開機啟動和快取清掉,求職資料夾留著
         run: |
@@ -82,11 +83,11 @@ jobs:
           kill "$(cat "$home/.jobsalvo-server.pid")" 2>/dev/null || true; rm -f "$home/.jobsalvo-server.pid"; sleep 1
           JOBSALVO_HOME="$home" python3 tools/install_service.py
           for _ in $(seq 1 20); do curl -fsS http://127.0.0.1:8899/api/health >/dev/null 2>&1 && break; sleep 1; done
-          launchctl list | grep -q dev.jobsalvo || { echo "❌ 開機自動啟動沒裝起來,驗不到移除"; exit 1; }
+          grep -q dev.jobsalvo <<<"$(launchctl list)" || { echo "❌ 開機自動啟動沒裝起來,驗不到移除"; exit 1; }
           JOBSALVO_HOME="$home" bash tools/uninstall.sh | tee "$RUNNER_TEMP/uninstall.log"
           sleep 2
           if curl -fsS http://127.0.0.1:8899/api/health >/dev/null 2>&1; then echo "❌ 看板還在跑"; exit 1; fi
-          if launchctl list | grep -q dev.jobsalvo; then echo "❌ 開機自動啟動還在"; exit 1; fi
+          if grep -q dev.jobsalvo <<<"$(launchctl list)"; then echo "❌ 開機自動啟動還在"; exit 1; fi
           if ls "$HOME"/Library/LaunchAgents/dev.jobsalvo.* >/dev/null 2>&1; then echo "❌ 開機啟動的設定檔還在"; exit 1; fi
           [ ! -e "$HOME/.cache/jobsalvo" ] || { echo "❌ 快取還在"; exit 1; }
           [ -f "$home/jobsalvo.json" ] || { echo "❌ 求職資料夾被刪了"; exit 1; }

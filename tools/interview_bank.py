@@ -6,7 +6,7 @@ interview_bank —— 「🎤 面試準備」的資料:題目、哪一場用哪�
 存在看板資料的 bank(格式見 docs/interview-bank.md),分三層,各放各的東西:
   items   題目。只放題目本身:題面(對方怎麼問)、考點、準備材料、答案、走到哪一站。不寫哪一家、不寫出處。
   links   {卡片 id: {題目 id: {k, src, cite, quote, why, ov?}}}。這場要準備還是被問過、這題從哪來(出處網址、原文怎麼寫)、為什麼這場要準備。
-          ov = 這場版:這一場想講得不一樣時,只換這場的逐字稿和考點({b, focus}),題目本身不複製。
+          ov = 這場版:這一場想講得不一樣時,只換這場的那幾欄({b, focus, ask, ref},沒寫的照題目本身),題目不複製。
   共有    題目上 shared=True:每一場面試都自動帶上(不用一場一場勾),追問跟著原題。改一次全部更新;某一場要不同就用這場版。
   rounds  {卡片 id: [{at, how, where, note}]}。這場面試排在什麼時候、怎麼面、在哪。
 看板網頁和 tools/iv.py 都只走這裡的 apply(),規則只寫在這一處:不合規則的寫入直接擋下並說要放哪。
@@ -16,7 +16,7 @@ interview_bank —— 「🎤 面試準備」的資料:題目、哪一場用哪�
   站                    todo(還沒答)/ first(答過第一輪)/ wip(磨合中)/ ok(定案)
 轉回來(給編輯框用)走同一套規則,編輯後再存不會變形。
 """
-import re, html, time, os
+import re, html, time, os, hashlib
 
 DEFAULT_CATS = ['自我介紹', '你這個人', '職涯方向與動機', '你怎麼做事', '你做過的事', '技術基本功', '待遇與條件', '反問面試官', '其他']
 STAGES = ('todo', 'first', 'wip', 'ok')
@@ -47,13 +47,17 @@ def _para_html(text):
     return ''.join('<p>' + html.escape(p).replace('\n', '<br>') + '</p>' for p in ps)
 
 
+DIVIDER = '──────'     # 逐字稿裡單獨一行:上面是一句話版本,下面是完整版。看板畫成線,面試備忘照它拆
+
+
 def script_to_blocks(text):
-    """逐字稿純文字 → [['h', 小標 html], ['s', [段落…]], …]。"""
+    """逐字稿純文字 → [['h', 小標 html], ['s', [段落…]], …]。分界在網頁上打 --- 就好,存成 DIVIDER。"""
+    text = re.sub(r'^[ \t]*-{3,}[ \t]*$', DIVIDER, str(text or ''), flags=re.M)
     blocks, paras = [], []
     def flush():
         if paras:
             blocks.append(['s', list(paras)]); paras.clear()
-    for chunk in re.split(r'\n\s*\n', str(text or '').strip()):
+    for chunk in re.split(r'\n\s*\n', text.strip()):
         lines = chunk.strip().split('\n')
         rest = []
         for l in lines:
@@ -90,20 +94,24 @@ def to_form(it):
             'shared': bool(it.get('shared'))}
 
 
+def _ask_html(text):
+    """題面純文字 → html;寫了出處、日期、教練筆記就擋。"""
+    hit = _ASK_META.search(str(text or ''))
+    if hit:
+        raise ValueError(f'題面只放對方怎麼問;「{hit.group(0)}」這類出處、日期或答題提醒要放考點或這場的出處')
+    return _para_html(text)
+
+
 def from_form(f, old=None):
     """編輯框送來的欄位 → 看板裡的一題(沒動到的欄位照舊,例如子題按鈕 picks)。"""
     it = dict(old or {})
     stage = f.get('stage') if f.get('stage') in STAGES else 'todo'
-    ask = str(f.get('ask') or '')
-    hit = _ASK_META.search(ask)
-    if hit:
-        raise ValueError(f'題面只放對方怎麼問;「{hit.group(0)}」這類出處、日期或答題提醒要放考點或這場的出處')
     it.update({
         'id': (old or {}).get('id') or f.get('id') or 'q' + str(int(time.time() * 1000)),
         't': str(f.get('t') or '').strip()[:300] or '(沒有題目)',
         'cat': str(f.get('cat') or '其他').strip()[:40],
         'sub': str(f.get('sub') or '').strip()[:60],
-        'ask': _para_html(ask),
+        'ask': _ask_html(f.get('ask')),
         'focus': _para_html(f.get('focus')),
         'ref': _para_html(f.get('ref')),
         'lim': max(0, min(3600, int(f.get('lim') or 0))),
@@ -127,6 +135,9 @@ def from_form(f, old=None):
     return it
 
 
+OV = ('b', 'focus', 'ask', 'ref')     # 這場版換得掉的欄位
+
+
 def norm_link(v):
     """一筆關聯的現行樣子 {k, src, cite, quote, why}。舊資料('prep'/'asked' 字串、note)照這裡補齊。"""
     v = {'k': v} if isinstance(v, str) else dict(v or {})
@@ -137,8 +148,8 @@ def norm_link(v):
     out = {'k': k, 'src': src, 'cite': str(v.get('cite') or '').strip(), 'quote': str(v.get('quote') or '').strip(),
            'why': str(v.get('why') or '').strip()}
     ov = v.get('ov')
-    if isinstance(ov, dict) and (ov.get('b') or ov.get('focus')):
-        out['ov'] = {'b': list(ov.get('b') or []), 'focus': ov.get('focus') or ''}
+    if isinstance(ov, dict) and any(ov.get(key) for key in OV):
+        out['ov'] = {key: ov[key] for key in OV if ov.get(key)}
     return out
 
 
@@ -199,12 +210,18 @@ def job_qids(bank, job):
 
 
 def effective(bank, job, qid):
-    """這一場看到的那一題:題目本身,有這場版的話逐字稿和考點換成這場的。"""
+    """這一場看到的那一題:題目本身,有這場版的話,這場寫了的那幾欄換成這場的。"""
     it = next((x for x in bank.get('items') or [] if x.get('id') == qid), None)
     ov = ((bank.get('links') or {}).get(job) or {}).get(qid, {}).get('ov') if it else None
     if not ov:
         return it
-    return dict(it, b=ov.get('b') or it.get('b'), focus=ov.get('focus') or it.get('focus'), ov=True)
+    return dict(it, **{key: ov[key] for key in OV if ov.get(key)}, ov=True)
+
+
+def variant_rev(it):
+    """這場版編輯框裡那幾欄現在的版本(effective 拿到的那一題):這場版或共有版的字改了就不一樣。存這場版要帶打開時的這個。"""
+    form = to_form(it)
+    return hashlib.sha256('\0'.join(form[k] for k in ('script', 'focus', 'ask', 'ref')).encode()).hexdigest()[:12]
 
 
 def apply(bank, op, form=None, item_id=None, job=None, kind='prep'):
@@ -212,17 +229,17 @@ def apply(bank, op, form=None, item_id=None, job=None, kind='prep'):
     op='put'    新增或改一題(form = 編輯框欄位)
     op='del'    刪一題(也從每一場拿掉,也拿掉別題對它的「追問」)
     op='stage'  只改走到哪一站(kind = todo/first/wip/ok)
-    op='link'   把一題記進某一場(job = 卡片 id):kind='prep'/'asked',form = {src, cite, why};kind=None 從那一場拿掉
+    op='link'   把一題記進某一場(job = 卡片 id):kind='prep'/'asked',form = {src, cite, why};kind=None 從那一場拿掉。
+                form 帶 kids:它的追問一起記進去(已經記著的不動);拿掉時追問也一起,寫過出處、理由或這場版的留著
     op='share'  設成共有或取消(kind = True/False);追問不能單獨共有,跟著原題
-    op='variant' 這場版:job = 卡片 id,form = {script, focus};kind=None 還原成共有版
-    op='round'  某一場的一輪面試:form = {at, how, where, note, old_at?};kind=None 刪掉 old_at(或 at)那一輪"""
+    op='variant' 這場版:job = 卡片 id,form = {script, focus, ask, ref, rev}(沒寫或跟題目本身一樣的欄位照題目本身;rev = 打開時的 variant_rev);
+                kind=None 還原成共有版
+    op='restore' 放回刪掉、拿掉、還原掉的:form = 那一次的復原單(slip)
+    op='round'  某一場的一輪面試:form = {at, how, where, note, old_at?}(改一輪要帶 old_at;新的一輪跟記過的同一個時間就擋下);kind=None 刪掉 old_at(或 at)那一輪"""
     bank = normalize(bank)
     items, links, rounds = bank['items'], bank['links'], bank['rounds']
     if op == 'del':
-        items = [it for it in items if it.get('id') != item_id]
-        for it in items:
-            if it.get('parent') == item_id:
-                it.pop('parent', None)
+        items = [{k: v for k, v in it.items() if (k, v) != ('parent', item_id)} for it in items if it.get('id') != item_id]
         for v in links.values():
             v.pop(item_id, None)
     elif op == 'stage':
@@ -242,8 +259,13 @@ def apply(bank, op, form=None, item_id=None, job=None, kind='prep'):
             raise ValueError('沒說是哪一場面試')
         if not any(it.get('id') == item_id for it in items):
             raise ValueError('找不到這一題')
+        kids = [it['id'] for it in items if it.get('parent') == item_id] if (form or {}).get('kids') else []
         if kind is None:
-            links.get(job, {}).pop(item_id, None)
+            mine = links.get(job, {})
+            mine.pop(item_id, None)
+            for q in kids:
+                if mine.get(q) == norm_link('prep'):
+                    del mine[q]
         elif kind in KINDS:
             old = links.get(job, {}).get(item_id) or {}
             f = dict(form or {})
@@ -255,6 +277,8 @@ def apply(bank, op, form=None, item_id=None, job=None, kind='prep'):
             if old.get('ov'):
                 v['ov'] = old['ov']                 # 改出處不能把這場版弄丟
             links.setdefault(job, {})[item_id] = check_link(v)
+            for q in kids:
+                links[job].setdefault(q, norm_link('prep'))
         else:
             raise ValueError('只能是要準備、被問過或拿掉')
     elif op == 'share':
@@ -269,7 +293,8 @@ def apply(bank, op, form=None, item_id=None, job=None, kind='prep'):
     elif op == 'variant':
         if not job:
             raise ValueError('沒說是哪一場面試')
-        if not any(it.get('id') == item_id for it in items):
+        base = next((it for it in items if it.get('id') == item_id), None)
+        if not base:
             raise ValueError('找不到這一題')
         old = links.get(job, {}).get(item_id)
         if kind is None:
@@ -281,19 +306,54 @@ def apply(bank, op, form=None, item_id=None, job=None, kind='prep'):
                     links[job][item_id] = old
         else:
             f = dict(form or {})
-            if not str(f.get('script') or '').strip():
-                raise ValueError('這場版要有逐字稿;想用共有版就按還原')
-            ov = {'b': script_to_blocks(f.get('script')), 'focus': _para_html(f.get('focus'))}
+            if f.get('rev') != variant_rev(effective(bank, job, item_id)):   # 跟 put 一樣:打開之後被改過就擋,不蓋掉
+                raise ValueError(f'「{base.get("t")}」這場的內容在你打開之後被改過了(例如用手機),這次沒存。'
+                                 '你打的字還在:先複製起來,關掉重新打開再改')
+            now, ov = to_form(base), {}
+            for key, field, store in (('b', 'script', script_to_blocks), ('focus', 'focus', _para_html),
+                                      ('ask', 'ask', _ask_html), ('ref', 'ref', _para_html)):
+                text = str(f.get(field) or '').strip()
+                if text and text != now[field].strip():
+                    ov[key] = store(text)
+            if not ov:
+                raise ValueError('這場版跟共有版一樣,沒有東西要存;想用共有版就按還原')
             links.setdefault(job, {})[item_id] = norm_link(dict(old or {}, ov=ov))
+    elif op == 'restore':
+        f = dict(form or {})
+        it, ids = f.get('item'), {x.get('id') for x in items}
+        if it:
+            if it['id'] in ids:
+                raise ValueError(f'「{it.get("t")}」已經在題庫裡了')
+            top = {x.get('id') for x in items if not x.get('parent')}
+            if it.get('parent') not in top:          # 刪掉之後原題也不在了(或變成追問):放回來自己一題
+                it = {k: v for k, v in it.items() if k != 'parent'}
+            busy = {x.get('parent') for x in items}   # 追問只有一層:刪掉之後另外掛了原題、或自己有了追問的不動
+            items = [dict(x, parent=it['id']) if x.get('id') in (f.get('kids') or []) and not x.get('parent')
+                     and x.get('id') not in busy and not it.get('parent') else x for x in items]
+            items.insert(int(f.get('at') or 0), it)
+            ids.add(it['id'])
+        for where, qs in (f.get('links') or {}).items():
+            for q, v in qs.items():
+                v, now = norm_link(v), links.get(where, {}).get(q)
+                if q not in ids:
+                    raise ValueError('找不到這一題')
+                if now not in (None, v, norm_link('prep'), {k: x for k, x in v.items() if k != 'ov'}):
+                    raise ValueError('這題在這場後來又改過了,沒有放回去,免得蓋掉新的')
+                links.setdefault(where, {})[q] = v
     elif op == 'round':
         if not job:
             raise ValueError('沒說是哪一場面試')
         f = dict(form or {})
-        old_at = str(f.get('old_at') or f.get('at') or '').replace(' ', 'T')[:16]
+        # 改和刪才拿掉原來那一輪(old_at);新記的不拿掉任何一輪
+        old_at = str(f.get('old_at') or (f.get('at') if kind is None else '') or '').replace(' ', 'T')[:16]
         keep = [r for r in rounds.get(job, []) if r.get('at') != old_at]
         if kind is not None:
             r = norm_round(f)
-            keep = [x for x in keep if x.get('at') != r['at']] + [r]
+            same = next((x for x in keep if x.get('at') == r['at']), None)
+            if same and same != r:               # 時間就是一輪的名字:一樣就分不出是哪一輪,存下去前一輪會不見
+                raise ValueError(f'{r["at"].replace("T", " ")} 已經記了一輪({same.get("how")}),這次沒存,免得蓋掉它。'
+                                 '另外一輪請填上時間(不能跟它一樣);要改原來那一輪,按它旁邊的鉛筆(agent:iv.py round 加 --old-at)')
+            keep += [] if same else [r]
         rounds[job] = sorted(keep, key=lambda r: r['at'])
     elif op == 'put':
         f = dict(form or {})
@@ -304,6 +364,8 @@ def apply(bank, op, form=None, item_id=None, job=None, kind='prep'):
             raise ValueError(f'「{items[idx].get("t")}」在你打開之後被改過了,這次沒存。重新打開再改'
                              f'(agent:iv.py get {fid} 拿最新的 json,含 rev)')
         it = from_form(f, items[idx] if idx is not None else None)
+        while idx is None and any(x.get('id') == it['id'] for x in items):   # 新題的 id 是現在的毫秒:同一毫秒寫兩題會撞
+            it['id'] = 'q' + str(int(it['id'][1:]) + 1)
         if heading_problem(it, idx is not None):
             raise ValueError(heading_problem(it, idx is not None))
         if it.get('parent'):
@@ -326,6 +388,18 @@ def apply(bank, op, form=None, item_id=None, job=None, kind='prep'):
     bank['links'] = {k: v for k, v in links.items() if v}
     bank['rounds'] = {k: v for k, v in rounds.items() if v}
     return bank
+
+
+def slip(before, after):
+    """復原單:這一次改動從題庫拿掉的整份東西(刪掉的題、它的位置和追問;各場的出處、理由、這場版)。
+    原樣送回 apply 的 'restore' 就放得回去。"""
+    before, have = normalize(before), {it.get('id') for it in after['items']}
+    out = {'links': {job: gone for job, qs in before['links'].items()
+                     if (gone := {q: v for q, v in qs.items() if v != after['links'].get(job, {}).get(q)})}}
+    for at, it in enumerate(before['items']):
+        if it.get('id') not in have:
+            out.update(item=it, at=at, kids=[x['id'] for x in before['items'] if x.get('parent') == it.get('id')])
+    return out
 
 
 def heading_problem(it, saved=True):
@@ -487,14 +561,15 @@ def selftest():
         apply(b, 'share', None, kid, None, True); raise SystemExit('追問單獨共有沒擋')
     except ValueError:
         pass
-    b = apply(b, 'variant', {'script': '這場講法', 'focus': '這場考點'}, q, 'Z')
+    seen = lambda job: variant_rev(effective(b, job, q))
+    b = apply(b, 'variant', {'script': '這場講法', 'focus': '這場考點', 'rev': seen('Z')}, q, 'Z')
     assert blocks_to_script(effective(b, 'Z', q)['b']) == '這場講法' and effective(b, 'Z', q)['ov']
     assert blocks_to_script(effective(b, 'J', q)['b']) == 'B 重新打開再改' and 'ov' not in effective(b, 'J', q)
     b = apply(b, 'link', {'why': '改出處'}, q, 'Z')
     assert b['links']['Z'][q]['ov'], '改出處把這場版弄丟了'
     b = apply(b, 'variant', None, q, 'Z', None)
     assert 'ov' not in effective(b, 'Z', q) and b['links']['Z'][q]['why'] == '改出處'   # 有出處的關聯留著
-    b = apply(b, 'variant', {'script': '只有這場版'}, q, 'Y')
+    b = apply(b, 'variant', {'script': '只有這場版', 'rev': seen('Y')}, q, 'Y')
     b = apply(b, 'variant', None, q, 'Y', None)
     assert 'Y' not in b['links']                                                          # 只為放這場版才有的關聯一起消失
     b = apply(b, 'share', None, q, None, False)

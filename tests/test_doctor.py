@@ -71,7 +71,6 @@ class AgentCapability(unittest.TestCase):
             with mock.patch.object(doctor, '_runtime_path', side_effect=lambda r, which=None: f'/fake/{r}' if r in installed else None), \
                     mock.patch.object(doctor, '_logged_in', side_effect=lambda r, p: installed[r]), \
                     mock.patch.object(doctor, 'check_environment', wraps=lambda: real(agents(*configured))), \
-                    mock.patch('chrome_bin.find', return_value='/fake/chrome'), \
                     contextlib.redirect_stdout(out):
                 code = doctor.main([])
             return code, out.getvalue()

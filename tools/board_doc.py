@@ -61,7 +61,7 @@ def stat_first(thdr, data):
 def assemble(sty, thdr, tail, data, fb_str, app):
     """組回可發布的完整 doc。app 不得含字面 </script>。"""
     assert '</script>' not in app, "app-src 含字面 </script>,會截斷"
-    return (pre()+sty+M1+thdr+M2+tail+M3+json.dumps(data,ensure_ascii=False)
+    return (pre()+sty+M1+thdr+M2+tail+M3+_fb_json(data)
             +M4+fb_str+M5+app+SUF)
 
 
@@ -279,7 +279,7 @@ SKIP = object()      # rewrite 的 fn 回這個:這次不寫(例如看板存檔�
 
 
 def _fb_json(fb):
-    """標記序列化:跳脫 <,內容絕不可能生出字面 </script> 提早關掉 script 區塊(JSON.parse 會還原,語意不變)。"""
+    """標記、職缺資料的序列化:跳脫 <(職缺頁讀來的字也在裡面),內容絕不可能生出字面 </script> 提早關掉 script 區塊(JSON.parse 會還原,語意不變)。"""
     return json.dumps(fb, ensure_ascii=False).replace('<', '\\u003c')
 
 

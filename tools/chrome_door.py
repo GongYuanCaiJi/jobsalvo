@@ -9,7 +9,7 @@ chrome_door —— 程式這一側碰「agent 的瀏覽器」(ego lite)的門路
   for_card(apply)  這張卡記的那一家和工作區(之後看、改、送出、關掉都找同一個);那一家停用或移除、卡上沒記 → Unreachable
 
 門路對外提供的事(做不到的丟 NotNow,訊息講現在做不到、改用什麼):
-  讀那一頁 read_page、讀平台履歷頁 read_profile、截圖 shot、
+  讀那一頁 read_page、截圖 shot、
   放掉分頁 release、派工前確認 ego 準備好 ready、程式先開好申請頁 open_for_agent、給 agent 的瀏覽器工具與界線
   (apply_rule)、查應徵進度讀頁 read_pages、接手 hand_off / resume、設定好了沒 configured、
   看板 👀 怎麼截(live_timeout、live_refresh)、工作區不在了 gone_pages、收尾 close_if_idle。
@@ -28,7 +28,7 @@ PAGE_MATERIAL_CHAR_LIMIT = 100_000
 
 
 # 讀一頁的唯讀函式,在頁面裡跑(瀏覽器那一側,ADR-0012:轉成段落在 web/seen.py)
-PROFILE_FN = "() => {\n  const labelFor = el => {\n    const labelled = (el.getAttribute('aria-labelledby') || '').split(/\\s+/).filter(Boolean)\n      .map(id => document.getElementById(id)?.innerText || '').join(' ');\n    const labels = el.labels ? [...el.labels].map(x => x.innerText || '').join(' ') : '';\n    return (el.getAttribute('aria-label') || labelled || labels || el.getAttribute('placeholder') || '').trim();\n  };\n  const sectionFor = el => {\n    const group = el.closest('fieldset,section,[role=group],[role=radiogroup],[role=listbox]');\n    const heading = group && group.querySelector('legend,[role=heading],h1,h2,h3,h4,h5');\n    return group ? (labelFor(group) || (heading && heading.innerText) || '').trim() : '';\n  };\n  const fileNames = el => [...(el.files || [])].map(file => file.name).join(', ');\n  // 保留欄位上下文與選取狀態(勾選、aria),不猜哪些值是個人聲明;送出、按鈕類 input 不是資料\n  const fields = [...document.querySelectorAll('input,textarea,select,[role=textbox],[role=combobox],[role=checkbox],[role=radio],[role=switch],[role=listbox],[role=option],[role=slider],[role=spinbutton],[contenteditable=true],[aria-selected],[aria-checked],[aria-pressed],[aria-valuenow],[aria-valuetext],[aria-activedescendant],[aria-expanded]')]\n    .filter(el => !['hidden','password'].includes((el.type || '').toLowerCase()))\n    .filter(el => !(el.tagName === 'INPUT' && ['submit','button','image','reset'].includes((el.type || '').toLowerCase())))\n    .filter(el => {const s = getComputedStyle(el); return el.getClientRects().length && s.display !== 'none' && s.visibility !== 'hidden';})\n    .map(el => ({id: el.id || '', label: labelFor(el), section: sectionFor(el), role: el.getAttribute('role') || '',\n      type: (el.type || el.tagName.toLowerCase()).toLowerCase(), autocomplete: el.getAttribute('autocomplete') || '',\n      text: el.innerText || '', parentText: el.parentElement?.innerText || '',\n      value: el.type === 'file' ? fileNames(el) : (el.isContentEditable ? el.innerText : el.value) ?? '',\n      shown: el.tagName === 'SELECT' ? [...el.selectedOptions].map(x => x.text).join(' ') : undefined,\n      checked: ['checkbox','radio'].includes(el.type) ? el.checked : undefined,\n      aria: Object.fromEntries(['aria-selected','aria-checked','aria-pressed','aria-expanded','aria-activedescendant',\n        'aria-valuenow','aria-valuetext','aria-controls','aria-labelledby','aria-describedby'].map(a => [a, el.getAttribute(a)]))}));\n  // 收起來的內容(「更多」、摺疊區)常已在 DOM 裡只是沒畫出來;innerText 讀不到,判讀就說「無法確認」。\n  // 把沒畫出來的文字接在後面(跳過程式碼類標籤),不靠各網站的按鈕名稱。\n  // display:contents 本身沒有外框,但祖先有外框時子節點仍然可見。\n  const drawn = el => !!el && (el.getClientRects().length > 0\n    || (getComputedStyle(el).display === 'contents' && drawn(el.parentElement)));\n  const body = document.body || document.documentElement;\n  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);\n  const collapsed = [];\n  for (let n = walker.nextNode(); n; n = walker.nextNode()) {\n    const p = n.parentElement, s = (n.nodeValue || '').trim();\n    if (!s || !p || p.closest('script,style,noscript,template,svg') || drawn(p)) continue;\n    collapsed.push(s);\n  }\n  const readingParts = [], readingRects = [];\n  const documentRect = node => {\n    const boxes = node.nodeType === 3 ? (() => {\n      const range = document.createRange(); range.selectNodeContents(node);\n      return [...range.getClientRects()];\n    })() : [node.getBoundingClientRect()];\n    const visible = boxes.filter(r => r.width > 0 && r.height > 0);\n    if (!visible.length) return null;\n    const x = Math.min(...visible.map(r => r.left)) + scrollX;\n    const y = Math.min(...visible.map(r => r.top)) + scrollY;\n    return {x, y, width: Math.max(...visible.map(r => r.right)) + scrollX - x,\n      height: Math.max(...visible.map(r => r.bottom)) + scrollY - y};\n  };\n  // 欄位值是使用者打的字,照讀到的樣子收(前後空白、只有空白都是值,ADR-0011);\n  // 文字節點前後的空白是排版用的原始碼,畫出來看不到,才去掉\n  const addReading = (value, node, asIs = false) => {\n    const text = String(value ?? '');\n    if (asIs ? !text : !text.trim()) return;\n    readingParts.push(asIs ? text : text.trim());\n    readingRects.push(documentRect(node));\n  };\n  const TOGGLES = [['aria-checked', {true: '已勾選', false: '未勾選', mixed: '部分勾選'}],\n                   ['aria-pressed', {true: '已按下', false: '未按下', mixed: '部分按下'}]];\n  const readableUrl = value => { try { return decodeURIComponent(value); } catch (_error) { return value; } };\n  const visit = node => {\n    if (node.nodeType === 3) { addReading(node.nodeValue, node); return; }\n    if (node.nodeType !== 1) return;\n    const el = node;\n    if (el.closest('script,style,noscript,template,svg') || !drawn(el)) return;\n    const tag = el.tagName;\n    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) {\n      if (el.type === 'file') { addReading(fileNames(el), el, true); return; }\n      if (['hidden', 'password', 'submit', 'button', 'image', 'reset'].includes((el.type || '').toLowerCase())) return;\n      if (el.type === 'checkbox' || el.type === 'radio') addReading(`⟦欄位 ${el.checked ? '已勾選' : '未勾選'}⟧`, el);\n      else addReading(tag === 'SELECT' ? [...el.selectedOptions].map(x => x.text).join(' ') : el.value, el, true);\n      return;\n    }\n    for (const child of el.childNodes) visit(child);\n    if (tag === 'A' && el.href) addReading(`⟦網址 ${readableUrl(el.href)}⟧`, el);\n    if (['IFRAME', 'VIDEO', 'AUDIO', 'SOURCE', 'EMBED', 'OBJECT'].includes(tag)) {\n      const url = el.src || el.data;\n      if (url) addReading(`⟦網址 ${readableUrl(url)}⟧`, el);\n    }\n    if (['option', 'radio', 'checkbox'].includes(el.getAttribute('role')) && el.hasAttribute('aria-selected'))\n      addReading(`⟦欄位 ${el.getAttribute('aria-selected') === 'true' ? '已選取' : '未選取'}⟧`, el);\n    // 自製開關(role=switch 等)、切換鈕的狀態只在 aria-checked、aria-pressed 上,畫面上的字不變;不認得的值照原樣寫\n    for (const [attr, words] of TOGGLES) if (el.hasAttribute(attr)) {\n      const state = el.getAttribute(attr);\n      addReading(`⟦欄位 ${words[state] || attr + '=' + state}⟧`, el);\n    }\n  };\n  visit(body);\n  return {url: location.href, title: document.title, readyState: document.readyState, sinceLoad: performance.now(),\n    documentKey: performance.timeOrigin,\n    readingParts,\n    readingRects,\n    documentSize: {width: Math.max(document.documentElement?.scrollWidth || 0, body?.scrollWidth || 0),\n      height: Math.max(document.documentElement?.scrollHeight || 0, body?.scrollHeight || 0)},\n    reading: readingParts.join(' ').replace(/\\s+/g, ' ').trim(),\n    text: (body.innerText || '') + (collapsed.length ? '\\n' + collapsed.join('\\n') : ''),\n    links: [...document.links].map(a => a.href),\n    media: [...document.querySelectorAll('iframe,video,audio,source,embed,object')].map(el => el.src || el.data).filter(Boolean),\n    anchors: [...document.links].map(a => ({href: a.href, text: (a.innerText || '').trim()})), fields};\n}"
+PROFILE_FN = "() => {\n  const labelFor = el => {\n    const labelled = (el.getAttribute('aria-labelledby') || '').split(/\\s+/).filter(Boolean)\n      .map(id => document.getElementById(id)?.innerText || '').join(' ');\n    const labels = el.labels ? [...el.labels].map(x => x.innerText || '').join(' ') : '';\n    return (el.getAttribute('aria-label') || labelled || labels || el.getAttribute('placeholder') || '').trim();\n  };\n  const sectionFor = el => {\n    const group = el.closest('fieldset,section,[role=group],[role=radiogroup],[role=listbox]');\n    const heading = group && group.querySelector('legend,[role=heading],h1,h2,h3,h4,h5');\n    return group ? (labelFor(group) || (heading && heading.innerText) || '').trim() : '';\n  };\n  const fileNames = el => [...(el.files || [])].map(file => file.name).join(', ');\n  // 保留欄位上下文與選取狀態(勾選、aria),不猜哪些值是個人聲明;送出、按鈕類 input 不是資料\n  const fields = [...document.querySelectorAll('input,textarea,select,[role=textbox],[role=combobox],[role=checkbox],[role=radio],[role=switch],[role=listbox],[role=option],[role=slider],[role=spinbutton],[contenteditable=true],[aria-selected],[aria-checked],[aria-pressed],[aria-valuenow],[aria-valuetext],[aria-activedescendant],[aria-expanded]')]\n    .filter(el => !['hidden','password'].includes((el.type || '').toLowerCase()))\n    .filter(el => !(el.tagName === 'INPUT' && ['submit','button','image','reset'].includes((el.type || '').toLowerCase())))\n    .filter(el => {const s = getComputedStyle(el); return el.getClientRects().length && s.display !== 'none' && s.visibility !== 'hidden';})\n    .map(el => ({id: el.id || '', label: labelFor(el), section: sectionFor(el), role: el.getAttribute('role') || '',\n      type: (el.type || el.tagName.toLowerCase()).toLowerCase(), autocomplete: el.getAttribute('autocomplete') || '',\n      text: el.innerText || '', parentText: el.parentElement?.innerText || '',\n      value: el.type === 'file' ? fileNames(el) : (el.isContentEditable ? el.innerText : el.value) ?? '',\n      shown: el.tagName === 'SELECT' ? [...el.selectedOptions].map(x => x.text).join(' ') : undefined,\n      checked: ['checkbox','radio'].includes(el.type) ? el.checked : undefined,\n      aria: Object.fromEntries(['aria-selected','aria-checked','aria-pressed','aria-expanded','aria-activedescendant',\n        'aria-valuenow','aria-valuetext','aria-controls','aria-labelledby','aria-describedby'].map(a => [a, el.getAttribute(a)]))}));\n  // 收起來的內容(「更多」、摺疊區)常已在 DOM 裡只是沒畫出來;innerText 讀不到,判讀就說「無法確認」。\n  // 把沒畫出來的文字接在後面(跳過程式碼類標籤),不靠各網站的按鈕名稱。\n  // display:contents 本身沒有外框,但祖先有外框時子節點仍然可見。\n  const drawn = el => !!el && (el.getClientRects().length > 0\n    || (getComputedStyle(el).display === 'contents' && drawn(el.parentElement)));\n  const body = document.body || document.documentElement;\n  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);\n  const collapsed = [];\n  for (let n = walker.nextNode(); n; n = walker.nextNode()) {\n    const p = n.parentElement, s = (n.nodeValue || '').trim();\n    if (!s || !p || p.closest('script,style,noscript,template,svg') || drawn(p)) continue;\n    collapsed.push(s);\n  }\n  const readingParts = [], readingRects = [];\n  const documentRect = node => {\n    const boxes = node.nodeType === 3 ? (() => {\n      const range = document.createRange(); range.selectNodeContents(node);\n      return [...range.getClientRects()];\n    })() : [node.getBoundingClientRect()];\n    const visible = boxes.filter(r => r.width > 0 && r.height > 0);\n    if (!visible.length) return null;\n    const x = Math.min(...visible.map(r => r.left)) + scrollX;\n    const y = Math.min(...visible.map(r => r.top)) + scrollY;\n    return {x, y, width: Math.max(...visible.map(r => r.right)) + scrollX - x,\n      height: Math.max(...visible.map(r => r.bottom)) + scrollY - y};\n  };\n  // 欄位值是使用者打的字,照讀到的樣子收(前後空白、只有空白都是值,ADR-0011);\n  // 文字節點前後的空白是排版用的原始碼,畫出來看不到,才去掉\n  const addReading = (value, node, asIs = false) => {\n    const text = String(value ?? '');\n    if (asIs ? !text : !text.trim()) return;\n    readingParts.push(asIs ? text : text.trim());\n    readingRects.push(documentRect(node));\n  };\n  const TOGGLES = [['aria-checked', {true: '已勾選', false: '未勾選', mixed: '部分勾選'}],\n                   ['aria-pressed', {true: '已按下', false: '未按下', mixed: '部分按下'}]];\n  // 只把中文這類字還原成看得懂的;%2F、%20 這種照原樣,不然兩個不同的連結會變成同一串字(ADR-0011)\n  const readableUrl = value => value.replace(/(?:%[89A-F][0-9A-F])+/g, part => { try { return decodeURIComponent(part); } catch (_error) { return part; } });\n  const visit = node => {\n    if (node.nodeType === 3) { addReading(node.nodeValue, node); return; }\n    if (node.nodeType !== 1) return;\n    const el = node;\n    if (el.closest('script,style,noscript,template,svg') || !drawn(el)) return;\n    const tag = el.tagName;\n    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) {\n      if (el.type === 'file') { addReading(fileNames(el), el, true); return; }\n      if (['hidden', 'password', 'submit', 'button', 'image', 'reset'].includes((el.type || '').toLowerCase())) return;\n      if (el.type === 'checkbox' || el.type === 'radio') addReading(`⟦欄位 ${el.checked ? '已勾選' : '未勾選'}⟧`, el);\n      else addReading(tag === 'SELECT' ? [...el.selectedOptions].map(x => x.text).join(' ') : el.value, el, true);\n      return;\n    }\n    for (const child of el.childNodes) visit(child);\n    if (tag === 'A' && el.href) addReading(`⟦網址 ${readableUrl(el.href)}⟧`, el);\n    if (['IFRAME', 'VIDEO', 'AUDIO', 'SOURCE', 'EMBED', 'OBJECT'].includes(tag)) {\n      const url = el.src || el.data;\n      if (url) addReading(`⟦網址 ${readableUrl(url)}⟧`, el);\n    }\n    if (['option', 'radio', 'checkbox'].includes(el.getAttribute('role')) && el.hasAttribute('aria-selected'))\n      addReading(`⟦欄位 ${el.getAttribute('aria-selected') === 'true' ? '已選取' : '未選取'}⟧`, el);\n    // 自製開關(role=switch 等)、切換鈕的狀態只在 aria-checked、aria-pressed 上,畫面上的字不變;不認得的值照原樣寫\n    for (const [attr, words] of TOGGLES) if (el.hasAttribute(attr)) {\n      const state = el.getAttribute(attr);\n      addReading(`⟦欄位 ${words[state] || attr + '=' + state}⟧`, el);\n    }\n  };\n  visit(body);\n  return {url: location.href, title: document.title, readyState: document.readyState, sinceLoad: performance.now(),\n    documentKey: performance.timeOrigin,\n    readingParts,\n    readingRects,\n    documentSize: {width: Math.max(document.documentElement?.scrollWidth || 0, body?.scrollWidth || 0),\n      height: Math.max(document.documentElement?.scrollHeight || 0, body?.scrollHeight || 0)},\n    reading: readingParts.join(' ').replace(/\\s+/g, ' ').trim(),\n    text: (body.innerText || '') + (collapsed.length ? '\\n' + collapsed.join('\\n') : ''),\n    links: [...document.links].map(a => a.href),\n    media: [...document.querySelectorAll('iframe,video,audio,source,embed,object')].map(el => el.src || el.data).filter(Boolean),\n    anchors: [...document.links].map(a => ({href: a.href, text: (a.innerText || '').trim()})), fields};\n}"
 
 # 讀申請表:照瀏覽器替讀屏軟體整理好的無障礙樹(Chrome 的 Accessibility.getFullAXTree)讀,不自己猜網頁結構。
 # 每一格的角色、名稱、目前的值、勾選與必填都是瀏覽器算好的;藏起來的不在樹上。網站沒把題目綁在格子上時,
@@ -309,9 +309,14 @@ def close_if_idle(board=None):
     completed, failed = [], {}
     active = [(m.get('apply') or {}).get('workspace') for u, m in fb.items()
               if u != '__browser_cleanup__' and isinstance(m, dict)]
+    # 任務自己開的(web.round._collect_later,帶 pid):還在跑的不收;剛跑完那一輪交給他處理的,留到同一種任務下一輪跑完
+    newest = {item.get('reason'): item['pid'] for item in pending if item.get('pid')}
     for item in pending:
         w = item.get('workspace') or {}
-        if any(isinstance(current, dict) and all(current.get(k) == w.get(k) for k in ('id', 'name', 'page'))
+        if item.get('pid') and _still_used(item, newest[item.get('reason')] == item['pid'], failed):
+            continue
+        same = ('id', 'name') if item.get('pid') else ('id', 'name', 'page')
+        if any(isinstance(current, dict) and all(current.get(k) == w.get(k) for k in same)
                for current in active):
             completed.append(item)
             continue
@@ -341,6 +346,18 @@ def close_if_idle(board=None):
                 current.pop('__browser_cleanup__', None)
         bd.set_fb(save, live=board, by='chrome_door')
     return f'收尾 {len(completed)} 個工作區' + (f'; {len(failed)} 個待重試' if failed else '')
+
+
+def _still_used(item, newest, failed):
+    import jobrun
+    if jobrun.is_ours(item['pid'], [f'{item["reason"]}.py']):
+        return True
+    try:
+        return newest and any(space['id'] == item['workspace']['id'] and space['ownership'] != 'agent'
+                              for space in EgoDoor.workspaces())
+    except NotNow as error:
+        failed[str(item['workspace']['id'])] = str(error)[:200]
+        return True
 
 
 def setup(*args, **kwargs):
@@ -634,17 +651,6 @@ class EgoDoor:
                     + f'const data=await ({READ_FORM})(page);\n'
                     'return {workspace:binding,tab_id:binding.id+":"+binding.page,page:data};')
 
-    def follow_page(self, tab_id):
-        """agent 把申請表留在這張卡工作區裡的另一頁(新分頁、彈出視窗):改綁那一頁。不是這個工作區的頁丟 NotNow。"""
-        w = self.workspace
-        space, _, label = str(tab_id).partition(':')
-        if not isinstance(w, dict) or space != str(w.get('id')) or not label:
-            raise NotNow('agent 說的頁面不在這張卡的工作區裡')
-        _ego(self._task(page=False) + f'if (!(await task.tabs()).some(t => t.label==={json.dumps(label)})) '
-             'throw new Error("頁面不見了");\nreturn true;')
-        w['page'] = label
-        return f'{w["id"]}:{label}'
-
     def _task(self, tab_id=None, page=True, take_back=False):
         """核對工作區身分,再確認指定分頁屬於該工作區。"""
         w = self.workspace
@@ -682,11 +688,6 @@ class EgoDoor:
     def read_page(self, tab_id):
         return _ego(self._task(tab_id) + f'return await ({READ_FORM})(page);')
 
-    def read_profile_page(self, tab_id):
-        """讀 agent 正在編輯的同一頁，保留尚未按儲存的欄位值與實際連結。"""
-        script = self._task(tab_id) + f'return await page.evaluate({PROFILE_FN});'
-        return _ego(script)
-
     def read_workspace_pages(self):
         script = self._task(page=False) + (
             'const rows = [];\n'
@@ -711,14 +712,6 @@ class EgoDoor:
             return [{'tab_id': '', 'url': '', 'title': '', 'read_status': 'unavailable',
                      'read_error': '工作區讀頁回傳格式錯誤'}]
         return workspace_pages(tabs)
-
-    def reload_profile_page(self, tab_id, url=None):
-        """重新載入並丟棄未存檔編輯；重新開啟編輯處後才讀持久內容。"""
-        return _ego(self._task(tab_id) +
-                    f'const receipt = await page.goto({json.dumps(url) if url else "await page.url()"}, '
-                    '{waitUntil:"domcontentloaded",timeout:30000});\n'
-                    'if (receipt?.dialog || (await page.info())?.dialog) await page.acceptDialog();\n'
-                    'return {url: await page.url()};')
 
     def shot(self, tab_id, out, quote=''):
         import evidence
@@ -818,32 +811,11 @@ class EgoDoor:
             self.workspace['reader'] = result['reader']
         return result['pages']
 
-    def read_profile(self, read_url, board=None):
-        return self.read_pages([read_url], board)[read_url]
-
     def release(self, tab_id):
         # 收尾只發生在這張卡送出、移除、頁面不見之後:他接手過也收(不然工作區永遠留著)
         receipt = _ego(self._task(tab_id, page=False, take_back=True) + 'return await task.finish({keep:[]});')
         self.workspace = None
         return receipt
-
-    def human_action(self, tab_id, quote, need='', page=None):
-        workspace_id, separator, label = str(tab_id or '').partition(':')
-        workspace = self.workspace
-        if not separator or workspace_id != str((workspace or {}).get('id')) or not label:
-            raise NotNow('agent 回報的分頁不在這張工作區裡')
-        previous_page = workspace['page']
-        try:
-            if label != previous_page:
-                self.follow_page(tab_id)
-            page = page if page is not None else self.read_profile_page(tab_id)
-            cited = str(quote or '')
-            if not cited.strip() or cited not in str((page or {}).get('text') or ''):
-                raise NotNow('agent 引段未在程式讀到的同一分頁核對通過')
-            return {'page': label, 'url': str((page or {}).get('url') or ''),
-                    'quote': cited, 'need': str(need or '')}
-        finally:
-            workspace['page'] = previous_page
 
     def hand_off(self):
         """使用者在卡上按 👀 時把那一頁交給他:ego 裡切到那一頁,再把 ego 叫到他面前。"""
@@ -857,8 +829,13 @@ class EgoDoor:
             raise NotNow(f'叫不出 ego lite({str(e)[:80]}),請自己打開 ego lite 找這張卡的工作區') from e
         return receipt
 
+    def held_by_user(self):
+        """這個工作區現在在使用者手上(交接給他,還沒按「修改」接回)。"""
+        return any(s['id'] == (self.workspace or {}).get('id') and s['ownership'] != 'agent' for s in self.workspaces())
+
     def _hand_off_page(self):
-        return _ego(self._task(page=False) +
+        # 停下那一刻程式可能已經把工作區交給他(web.round._hand_over):再按 👀 是要找到那一頁,先接回、切過去、再交給他(#767)
+        return _ego(self._task(page=False, take_back=True) +
                     'const label=binding.handoff_page || binding.page;\n'
                     'const target=(await task.tabs()).find(t=>t.label===label);\n'
                     'if (!target) throw Object.assign(new Error("接手頁面不見了"),{code:"page_missing"});\n'

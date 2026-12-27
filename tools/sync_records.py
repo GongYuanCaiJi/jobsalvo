@@ -142,7 +142,7 @@ def remember_version(platform, lang, variant, round_id, target, target_text):
                     _legacy_versions(entry, platform, lang, variant))
         rows.append({'round_id': str(round_id), 'target': str(target),
                      'target_text': dict(target_text), 'reviewed_at': None})
-        entry['sync_versions'] = rows
+        entry['sync_versions'] = _kept_versions(rows)
         entry['sync_version'] = str(round_id)
     profile_registry.update(change)
 
@@ -158,7 +158,72 @@ def remember_visuals(platform, lang, variant, visuals):
             for row in previous:
                 row.setdefault('card', old_card)
         entry['sync_visuals'] = previous + list(visuals)
+        entry['sync_visuals'] = _kept_visuals(entry)
     profile_registry.update(change)
+
+
+WHOLE_PAGES = ('page_snapshots', 'before_pages', 'after_pages', 'saved_pages', 'restored_pages', 'persisted_pages')
+
+
+def shown(row):
+    """一列清單給看板的樣子:整頁文字不帶(那一輪的證據夾有);舊版沒寫比了哪幾頁的,從整頁文字補出來。"""
+    before, after = row.get('before_pages') or {}, row.get('after_pages') or {}
+    out = {key: value for key, value in row.items() if key not in WHOLE_PAGES}
+    if not isinstance(out.get('pages_compared'), list) or (not out['pages_compared'] and (before or after)):
+        out['pages_compared'] = pages = []
+        for tab_id in dict.fromkeys([*before, *after]):
+            old, new = (str(((side.get(tab_id) or {}).get('page') or {}).get('url') or '') for side in (before, after))
+            pages.append({'page_tab_id': str(tab_id), 'page_url': new or old, 'before_url': old, 'after_url': new})
+    return out
+
+
+def _kept_visuals(entry):
+    """看板還會讀的清單:最新一版(設定頁)、每張卡每一處的最後一列(卡片),和最近幾輪截圖還在的各一列(面試資料找投遞前
+    最後一次的平台頁面,iv_pack._capture;登記表指著的輪次證據夾不清,所以輪數要有上限)。其他的沒有地方會再打開,留著只會讓登記表越長越大(#608)。"""
+    import evidence
+    latest, last, rounds = version(entry), {}, {}
+    rows = [row for row in entry.get('sync_visuals') or [] if isinstance(row, dict)]
+    owner = entry.get('sync_visuals_card')
+    for index, row in enumerate(rows):
+        last[row.get('card') or owner, str(row.get('item') or '')] = index
+        rounds[row.get('evidence')] = index
+    recent = sorted(index for round_id, index in rounds.items() if evidence.platform_round_dir(round_id))[-evidence.KEEP:]
+
+    def read_again(index, row):
+        round_id, card = row.get('evidence'), row.get('card') or owner
+        return (round_id == latest
+                or card and (row.get('shot') or last[card, str(row.get('item') or '')] == index)
+                or index in recent)
+    return [shown(row) for index, row in enumerate(rows) if read_again(index, row)]
+
+
+def _kept_versions(rows):
+    """只有兩版會再讀:最後一版按過「看過了」的(下次從它算要改什麼,S-11)和最新一版。"""
+    reviewed = max((index for index, row in enumerate(rows) if row.get('reviewed_at')), default=None)
+    return [row for index, row in enumerate(rows) if index in (reviewed, len(rows) - 1)]
+
+
+def upgrade_file():
+    """舊版只加不減的清單清成現在會留的樣子(看板起來時跑一次);沒有要清的、登記表讀不懂都不寫。回沒做成的原因。"""
+    import config as cf
+    import folder_history
+
+    def clear(registry):
+        cleared = 0
+        for name, entries in registry.items():
+            for key, entry in entries.items() if not str(name).startswith('_') and isinstance(entries, dict) else ():
+                if '/' in key and isinstance(entry, dict) and entry.get('sync_visuals'):
+                    kept = _kept_visuals(entry)
+                    cleared += kept != entry['sync_visuals']
+                    entry['sync_visuals'] = kept
+        return cleared
+    try:
+        if not clear(profile_registry.load()):
+            return ''
+    except (OSError, ValueError) as error:
+        return str(error)
+    return folder_history.convert(cf.HOME, [profile_registry.path()], '舊的同步清單清理',
+                                  lambda: profile_registry.update(clear))['reason']
 
 
 def mark_reviewed(platform, lang, variant, wanted_version):

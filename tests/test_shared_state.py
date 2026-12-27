@@ -7,8 +7,11 @@ import sys
 import tempfile
 import unittest
 
+import _env
 import board_server
 import config
+import cut_tailor
+import suggest_cats
 
 
 class EveryTestStartsClean(unittest.TestCase):
@@ -32,6 +35,20 @@ class EveryTestStartsClean(unittest.TestCase):
 
     def test_other(self):
         self.clean_then_dirty()
+
+
+class ProgressFilesStayInTheTestHome(unittest.TestCase):
+    def test_this_process_a_child_and_another_home_all_use_the_test_homes_tmp(self):
+        """任務的進度檔放暫存資料夾:放在整台機器共用的 /tmp/jobsalvo,會讀到別輪留下的「查完」(#771)。"""
+        own = pathlib.Path(os.environ['JOBSALVO_TEST_HOME'])
+        child = subprocess.run([sys.executable, '-c', 'import config; print(config.TMP)'], cwd=pathlib.Path(config.__file__).parent,
+                               capture_output=True, text=True, timeout=60, check=True).stdout.strip()
+        here = config.TMP
+        _env.use_home(self)
+        for name, folder in (('這個行程', here), ('另開的行程', child), ('測試自己的家目錄', config.TMP),
+                             ('準備履歷的進度檔', cut_tailor.SP), ('分類建議的進度檔', suggest_cats.SP)):
+            with self.subTest(name):
+                self.assertTrue(pathlib.Path(folder).is_relative_to(own), folder)
 
 
 class SignalsOnlyReachOurOwnProcesses(unittest.TestCase):
@@ -61,7 +78,3 @@ class EveryWorkerHasItsOwnHome(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             homes = {path.read_text(encoding='utf-8') for path in pathlib.Path(seen).iterdir()}
         self.assertEqual(len(homes), 2, homes)
-
-
-if __name__ == '__main__':
-    unittest.main()

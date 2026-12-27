@@ -20,6 +20,7 @@ from web.sheet import Field, How, Schema
 
 STATUS = 'reply_status.json'
 FROM = '查應徵進度'
+FROM_UNSURE = '查回音'      # 一張卡送出結果核實不了的那一則:save 每輪收掉 FROM 的,它要留到那張卡查出結果
 TIMEOUT = 3600
 UNSURE_WAIT = 3600      # 按下送出後至少等這麼久(確認信來得及到)才判沒送出
 # GLOSSARY「回音」的四種:存檔用左邊的代號,交件單與看板用右邊的字
@@ -45,6 +46,7 @@ CITE_SHEET = Schema('progress_replies', (
     Field('checked', How.WORDS, '你查過的卡片編號', many=True, sub=(
         Field('card', How.KNOWN, '卡片編號', known='cards', required=True),)),
     listing.replies_field(tuple(KIND_WORD.values())),
+    listing.SENT_WITH,
     Field('unreadable', How.WORDS, '你讀不到的來源與原因', many=True, sub=(
         Field('source', How.KNOWN, '來源名稱(照材料寫)', known='sources', required=True),
         Field('reason', How.WORDS, '你讀不到的原因', required=True),)),
@@ -71,6 +73,11 @@ def unsure_cards(fb):
 def to_check(fb):
     """這一輪要查的卡:等回音的,加上送出結果不明的。"""
     return waiting(fb) + unsure_cards(fb)
+
+
+def picked(jobs, fb, url='', limit=0):
+    """這一輪查哪幾張:他按的「只查這張」、「跑幾張」都在這裡算(副本的假流程也用這一支)。"""
+    return [card for card in to_check(fb) if card in jobs and card == (url or card)][:limit or None]
 
 
 def submit_tried_at(m):
@@ -104,6 +111,17 @@ def sources() -> list[dict]:
         for item in profile_sync.application_record_pages()]
 
 
+def profiles(registered: list[dict]) -> dict[str, dict]:
+    """這幾個應徵紀錄來源的平台上,使用者登記的每一份平台履歷:編號 → 給 agent 對的那一列(P-23)。"""
+    import profile_sync
+    names = {row['name'] for row in registered}
+    slots = [(profile_sync.slot_of(platform, lang, variant, entry), entry)
+             for platform, lang, variant, entry in profile_sync.slots() if platform in names]
+    return {slot.key: {'編號': slot.key, '語言': slot.lang, '履歷': cf.resume_name(slot.variant),
+                       '平台上的名稱': entry.get('name') or '', '網址': slot.url}
+            for slot, entry in slots if slot.kind != '附件' and slot.variant in cf.RESUMES}
+
+
 def brief_nav(cards: dict, jobs: dict, registered: list[dict]) -> Brief:
     """第一回合:要查的卡(從哪天查起、用哪份履歷寄的、他的名字與信箱)、登記的來源、網站筆記(P-01、P-03)。"""
     import ship
@@ -120,17 +138,18 @@ def brief_nav(cards: dict, jobs: dict, registered: list[dict]) -> Brief:
                      'name': facts['name'], 'email': facts['email']})
     material = {'要查的卡': rows, '來源': registered,
                 '使用者寫的網站筆記': website_notes.users_words([row['url'] for row in registered])}
-    return Brief('讓程式讀到每張卡的應徵消息來源。交件時程式會讀工作區每個開著的分頁。',
+    return Brief('讓程式讀到每張卡的應徵消息來源,和應徵紀錄上寫著寄出哪一份履歷的地方。交件時程式會讀工作區每個開著的分頁。',
                  (('查詢材料', json.dumps(material, ensure_ascii=False)),), (EGO,),
                  ('不寄信、不回信、不刪信、不改任何設定。', '不按任何送出或撤回應徵。',
                   '不輸入密碼。', '只在這一輪的工作區操作。'), NAV_SHEET)
 
 
-def brief_cite(urls: list[str], registered: list[dict], read: str) -> Brief:
+def brief_cite(urls: list[str], registered: list[dict], resumes: list[dict], read: str) -> Brief:
     """第二回合:程式在交件那一刻讀到的頁與編號材料,照它引段(P-02、P-04)。"""
     return Brief('照程式讀到的頁,寫每張卡的應徵消息。',
                  (('卡片編號', json.dumps(urls, ensure_ascii=False)),
                   ('來源名稱', json.dumps([row['name'] for row in registered], ensure_ascii=False)),
+                  ('登記的平台履歷', json.dumps(resumes, ensure_ascii=False)),
                   ('程式讀到的頁與編號材料', read)),
                  (), ('只引材料裡的段落。',), CITE_SHEET)
 
@@ -147,9 +166,11 @@ def check(cards: list[str], jobs: dict, fb: dict, browser, board) -> tuple[Round
     pages = first.handoff or ()
     material = Numbered()
     seen.number(material, pages)
-    second = continue_with(first, brief_cite(cards, registered, snap.render('交件時', pages, material)),
+    known_profiles = profiles(registered)
+    second = continue_with(first, brief_cite(cards, registered, list(known_profiles.values()),
+                                             snap.render('交件時', pages, material)),
                            browser, timeout_s=TIMEOUT, board=board, materials=(material,),
-                           known={'cards': frozenset(cards), 'sources': names})
+                           known={'cards': frozenset(cards), 'sources': names, 'profiles': frozenset(known_profiles)})
     trouble = (*stuck(first), *stuck(second))
     if second.end is not End.HANDED or second.sheet.broken is not None:
         return second, {}, trouble
@@ -177,6 +198,7 @@ def save(cards: list[str], jobs: dict, first: RoundRecord, second: RoundRecord, 
     pages = first.handoff or ()
     today = datetime.date.today().isoformat()
     started = datetime.datetime.now().isoformat(timespec='seconds')
+    rounds = [first.id, second.id]      # 改了卡的地方都記是哪一輪改的:看板打得開,清理也留著
     labels: dict[str, set[str]] = {}
     for row in first.sheet.rows('pages'):
         labels.setdefault(str(row['source']), set()).add(str(row['tab']))
@@ -194,14 +216,21 @@ def save(cards: list[str], jobs: dict, first: RoundRecord, second: RoundRecord, 
     for item in items:
         when[item['id']] = iso_day(item['date']) or today      # 不是一字不差的一天就用今天(P-07)
         item.update(kind=KIND_OF_WORD.get(item['kind'], item['kind']), date=item['date'] or f'{today} (紀錄沒寫)',
-                    source_type=by_name.get(item['src'], {}).get('type', ''))      # 不在清單的來源照沒核對到存(P-04)
-    records = {item['card']: iso_day(item['date']) for item in items                # 平台應徵紀錄找到的投遞(P-21)
-               if not item.get('unverified') and item['source_type'] == 'application_record'}
+                    source_type=by_name.get(item['src'], {}).get('type', ''),      # 不在清單的來源照沒核對到存(P-04)
+                    rounds=rounds)
+    records: dict[str, str] = {}                                                    # 平台應徵紀錄找到的投遞(P-21)
+    for item in items:
+        if not item.get('unverified') and item['source_type'] == 'application_record':      # 重投過的有好幾筆:最近那次才算
+            records[item['card']] = max(records.get(item['card'], ''), iso_day(item['date']))
+    resumes = {}
+    for row in sorted(listing.sent_with(second.sheet, pages), key=lambda row: iso_day(row['date'])):      # 重投過的:最近那次
+        if by_name[row['src']]['type'] == 'application_record' and row['profile'].startswith(row['src'] + ':'):
+            resumes[row['card']] = row
     letters: dict[str, set[str]] = {}
     for item in items:
         if not item.get('unverified') and item['kind'] in KIND_TO_OC and item['source_type'] == 'email':
             letters.setdefault(item['id'], set()).add(item['card'])
-    result = {'checked': [], 'moved': 0, 'new': 0}
+    result: dict = {'checked': [], 'moved': 0, 'new': 0}
 
     def write(data):
         eligible = set(to_check(data))
@@ -219,20 +248,28 @@ def save(cards: list[str], jobs: dict, first: RoundRecord, second: RoundRecord, 
             replies['items'].extend({key: value for key, value in item.items() if key != 'card'} for item in new)
             replay = [row for row in (_verify(held[item['id']], item, when) for item in mine if item['id'] in held) if row]
             result['new'] += len(new)
-            replies['unchecked_sources'] = program + said_unread
+            replies.update(unchecked_sources=program + said_unread, rounds=rounds)
             checked = url in listed and not program            # 程式這一輪讀到每個來源、agent 列了這張(P-11)
             replies.update({'at': today} if checked else {})
             result['checked'] += [url] if checked else []
-            found = url in records and _record(data, url, records[url], today, jobs.get(url))
+            found = url in records and _record(data, url, records[url], today, jobs.get(url), known=url in resumes)
+            if url in resumes:
+                _sent_with(data, url, resumes[url], jobs.get(url), today)
             if url in unsure and not found:
                 _unsure(data, url, new, checked, jobs, started)
             else:
+                if url in unsure:
+                    unsure_settled(data, url, '應徵紀錄上查到這一次投遞,已改成已投出')
+                before = result['moved']
                 _outcome(m, new + replay, when, today, result)
                 _ghost(m, checked, today, result)
+                if result['moved'] > before:
+                    m['oc_auto']['rounds'] = rounds
         # 舊回報收掉(P-17);沒查過的來源照實列在每張卡上(unchecked_sources),要不要打斷他由 _report 管(#807)
         agent_report.apply_resolve(data, None, '這一輪重查過了', src=FROM, only=lambda item: 'parts' not in item)
     board_doc.set_fb(write, live=board, by=FROM)
-    website_notes.remember([row for sheet in (first.sheet, second.sheet) for row in sheet.rows('website_notes')])
+    for record in (first, second):
+        website_notes.remember(record.sheet.rows('website_notes'), round_id=record.id)
     return dict(result, complete=all(url in result['checked'] for url in cards))
 
 
@@ -249,9 +286,23 @@ def _verify(held: dict, item: dict, when: dict) -> dict | None:
     return held if pending else None
 
 
-def _record(data: dict, url: str, day: str, today: str, job) -> bool:
+def _sent_with(data: dict, url: str, row: dict, job, today: str) -> None:
+    """應徵紀錄上寫著寄出哪一份:是卡上這一次投遞、還沒記過、他沒說過不對,才記成寄出的那一份,依據留在卡上(P-23)。"""
+    import delivery_core as ds
+    import ship
+    m = data[url]
+    if (ds.app_of(m) != 'sent' or m.get('sent_v') or (m['replies'].get('resume') or {}).get('no')
+            or iso_day(row['date']) != str(m.get('sent_at') or '')[:10]):
+        return
+    lang, _, resume_id = row['profile'].rpartition(':')[2].partition('/')
+    version = ship.record_sent(data, url, job, f'{lang}-{resume_id}', attached=[])      # 紀錄沒寫附了什麼,不猜
+    m['replies']['resume'] = {'v': version, **row['basis'], 'at': today}
+
+
+def _record(data: dict, url: str, day: str, today: str, job, *, known: bool) -> bool:
     """平台應徵紀錄上的這一次投遞:記成平台找到的已投遞、投遞日照紀錄(不是一天的用今天,P-07);已投遞的只在紀錄是一天、
-    而且跟投遞日不同時改;他退回過的那一筆、不晚於上一次投遞的那一筆是舊的,不拉回(P-21)。回有沒有記。"""
+    而且跟投遞日不同時改;他退回過的那一筆、不晚於上一次投遞的那一筆是舊的,不拉回(P-21)。回有沒有記。
+    known:應徵紀錄上寫著寄出哪一份,不用照現在挑的記(P-23)。"""
     import delivery_core as ds
     import ship
     m = data[url]
@@ -262,7 +313,8 @@ def _record(data: dict, url: str, day: str, today: str, job) -> bool:
         return False
     ds.fire(data, url, 'platform_found', by='platform', at=datetime.datetime.now().isoformat(timespec='seconds'),
             sent_at=day or today, rec=rec)
-    ship.record_sent(data, url, job)
+    if not known:
+        ship.record_sent(data, url, job)
     return True
 
 
@@ -301,10 +353,16 @@ def _ghost(m: dict, checked: bool, today: str, result: dict) -> None:
         result['moved'] += 1
 
 
+def unsure_settled(data: dict, url: str, why: str) -> None:
+    """送出結果不明的卡查出結果了:填表報的、之前核實不了報的,都收掉。"""
+    import agent_report
+    for src in (agent_report.FROM_APPLY, FROM_UNSURE):
+        agent_report.apply_resolve(data, url, why, src=src)
+
+
 def _unsure(data: dict, url: str, new: list[dict], checked: bool, jobs: dict, stamp: str) -> None:
     """送出結果不明:核對過的一則就是送出的證據;來源都查過、agent 列了這張、按送出也過了一陣子卻沒有一則,才算沒送出;
     只有核實不了的就回報(P-13)。"""
-    import agent_report
     import board_doc
     import delivery_core as ds
     import ship
@@ -312,16 +370,17 @@ def _unsure(data: dict, url: str, new: list[dict], checked: bool, jobs: dict, st
     tried = _local_time(submit_tried_at(data[url]))
     now = datetime.datetime.now()
     if proof:
+        submitted = ((data[url].get('apply') or {}).get('submit_fail') or {}).get('rounds') or []
         ds.fire(data, url, 'actually_sent', by='agent', at=stamp, sent_at=(tried or now).date().isoformat(),
-                evidence=dict(proof[0], by='reply', at=stamp))
+                evidence=dict(proof[0], by='reply', at=stamp, rounds=[*submitted, *proof[0]['rounds']]))
         ship.record_sent(data, url, jobs.get(url))
-        agent_report.apply_resolve(data, url, '查應徵進度查到送出的證據,已改成已投出', src=agent_report.FROM_APPLY)
+        unsure_settled(data, url, '查應徵進度查到送出的證據,已改成已投出')
     elif new:
-        board_doc.apply_report(data, '查回音', UNCLEAR, need=UNCLEAR_NEED, job=url,
+        board_doc.apply_report(data, FROM_UNSURE, UNCLEAR, need=UNCLEAR_NEED, job=url,
                                url=new[0]['link'] or url)      # 引句核對到就附那一頁,否則附職缺
     elif checked and tried and (now - tried).total_seconds() >= UNSURE_WAIT:      # 讀不懂按送出的時間就算不出等了多久,不判沒送出
         ds.fire(data, url, 'not_sent', at=stamp, issues=[NOT_SENT])
-        agent_report.apply_resolve(data, url, '查應徵進度查過了,沒有送出的證據', src=agent_report.FROM_APPLY)
+        unsure_settled(data, url, '查應徵進度查過了,沒有送出的證據')
 
 
 def main(argv=None, browser=None) -> int:
@@ -340,19 +399,21 @@ def main(argv=None, browser=None) -> int:
     doc = board_doc.load(board)
     jobs = {str(row['id']): row for row in doc['data']['jobs']}
     fb = json.loads(doc['fb'])
-    cards = [url for url in to_check(fb) if url in jobs and url == (args.url or url)][:args.limit or None]
-    jobrun.write(status, {'phase': 'run', 'pid': os.getpid(), 't0': started, 'n': len(cards), 'done': 0})
+    cards = picked(jobs, fb, args.url, args.limit)
+    one = jobrun.one_card(jobrun.read(status, ('progress.py',)), args.url)
+    jobrun.write(status, {'phase': 'run', 'pid': os.getpid(), 't0': started, 'n': len(cards), 'done': 0, **one})
     record, result, trouble = check(cards, jobs, fb, browser or Real(), board) if cards else (None, {}, ())
-    if cards:
+    rounds = [row for row in (record.follows, record.id) if row] if record else []      # 沒改到卡的一輪也打得開
+    if record:
         _report(trouble, record.end is End.STOPPED_BY_USER, board)
     finished = bool(result)
     phase = ('nothing' if not cards else 'failed' if not finished else 'done' if result['complete'] else 'incomplete')
-    message = ('沒有要查的卡' if not cards else f'這一輪{end_label(record.end)},卡沒有改'
+    message = ('沒有要查的卡' if record is None else f'這一輪{end_label(record.end)},卡沒有改'
                if not finished else
                f'查了 {len(cards)} 張,查完 {len(result["checked"])} 張;新回音 {result["new"]} 則;改了狀態 {result["moved"]} 張')
-    jobrun.write(status, {'phase': phase, 'pid': os.getpid(), 't0': started, 'n': len(cards),
+    jobrun.write(status, {'phase': phase, 'rounds': rounds, 'pid': os.getpid(), 't0': started, 'n': len(cards),
                           'done': len(result.get('checked') or ()), 'msg': message,
-                          'finished_at': datetime.datetime.now().timestamp()})
+                          'finished_at': datetime.datetime.now().timestamp(), **one})
     print(message)
     return 0 if phase in ('nothing', 'done', 'incomplete') else 1
 

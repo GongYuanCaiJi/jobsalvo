@@ -3,9 +3,11 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'tools')))
 import interview_bank
+import test_board as tb
 
 
 class InterviewBankExport(unittest.TestCase):
@@ -33,10 +35,6 @@ class InterviewBankExport(unittest.TestCase):
             with open(path, encoding='utf-8') as source:
                 self.assertEqual(source.read(), content)
             self.assertEqual(bank['items'][0]['t'], '怎麼拆問題？')
-
-
-if __name__ == '__main__':
-    unittest.main()
 
 
 class InterviewLinksTest(unittest.TestCase):
@@ -68,6 +66,14 @@ class InterviewLinksTest(unittest.TestCase):
                      form={'id': 'q1', 'rev': 0, 't': 'b', 'stage': 'todo', 'asked': 'Acme'})
         self.assertEqual(b['links'], {'J': {'q1': {'k': 'prep', 'src': 'this', 'cite': 'https://x', 'quote': '原文', 'why': ''}}})
         self.assertNotIn('asked', b['items'][0])
+
+    def test_two_questions_added_in_the_same_millisecond_stay_separate(self):
+        import interview_bank as ib
+        with mock.patch.object(ib.time, 'time', return_value=1700000000.0):
+            bank = ib.apply(ib.apply({}, 'put', {'t': 'A'}), 'put', {'t': 'B'})
+        a, b = (it['id'] for it in bank['items'])
+        self.assertEqual([it['t'] for it in ib.apply(bank, 'del', item_id=b)['items']], ['A'])
+        self.assertNotEqual(a, b)
 
     def test_old_string_links_read_as_structured_sources(self):
         import interview_bank as ib
@@ -130,3 +136,73 @@ class RoundPersistenceTest(unittest.TestCase):
         self.assertEqual(len(bank['rounds']['job-1']), 1)
         self.assertEqual(bank['rounds']['job-1'][0]['where'], where)
         self.assertEqual(bank['rounds']['job-1'][0]['note'], edited['note'])
+
+
+class BankOverHttp(tb.HttpBase):
+    """看板頁面送的那幾種 /api/bank 請求。"""
+    A, B = 'https://jobs.example/a', 'https://jobs.example/b'
+    SAID = {'src': 'this', 'cite': 'https://interview.example/1', 'quote': '那一篇的原文', 'why': '這場想練'}
+
+    def post(self, op, code=200, **body):
+        got, raw, _ = self.req('/api/bank', dict(body, op=op))
+        out = json.loads(raw)
+        self.assertEqual(got, code, out)
+        return out
+
+    def form(self, qid, job=''):
+        return json.loads(self.req(f'/api/bank/form?id={qid}' + (f'&job={job}' if job else ''))[1])['form']
+
+    def mine(self, qid, job, script):
+        """在這一場打開這一題、換成這場的逐字稿存起來。"""
+        return self.post('variant', id=qid, job=job, kind=True, item=dict(self.form(qid, job), script=script))
+
+    def three(self):
+        """原題 + 兩題追問,兩場各有自己的出處、理由、逐字稿。回存好的整份題庫。"""
+        for form in ({'id': 'first', 't': '排在前面的題'}, {'id': 'top', 't': '原題', 'script': '共有的稿'},
+                     {'id': 'k1', 't': '追問一', 'parent': 'top'}, {'id': 'k2', 't': '追問二', 'parent': 'top'}):
+            self.post('put', item=form)
+        for job in (self.A, self.B):
+            self.post('link', id='top', job=job, kind='prep', item=dict(self.SAID, kids=True))
+            out = self.mine('top', job, job + ' 這場的稿')
+        return out['bank']
+
+    def test_undoing_a_deleted_question_brings_back_every_interviews_own_version(self):
+        before = self.three()
+        slip = self.post('del', id='top')['undo']
+        self.assertEqual(self.post('restore', item=slip)['bank'], before)
+        self.assertIn('已經在題庫裡', self.post('restore', 400, item=slip)['msg'])   # 復原按兩下
+
+    def test_unchecking_then_checking_again_brings_back_what_this_interview_had(self):
+        before = self.three()
+        slip = self.post('link', id='top', job=self.A, kind=None, item={'kids': True})['undo']
+        self.assertEqual(self.post('restore', item=slip)['bank'], before)
+        slip = self.post('link', id='top', job=self.A, kind=None, item={'kids': True})['undo']
+        self.post('link', id='top', job=self.A, kind='prep', item=dict(self.SAID, why='手機上重寫的理由'))
+        self.assertIn('後來又改過', self.post('restore', 400, item=slip)['msg'])
+
+    def test_two_interviews_on_one_day_without_times_never_overwrite_each_other(self):
+        def save(code=200, **form):
+            return self.post('round', code, job=self.A, kind='set', item=form)
+        phone = {'at': '2026-10-23', 'how': '電話', 'where': '', 'note': '人資'}
+        save(**phone)
+        self.assertIn('填上時間', save(400, at='2026-10-23', how='現場', note='主管')['msg'])
+        save(**phone)                                                    # 一模一樣的再送一次:沒有東西會不見
+        save(at='2026-10-23T15:00', how='現場', note='主管')
+        self.assertIn('填上時間', save(400, at='2026-10-23', how='現場', note='主管', old_at='2026-10-23T15:00')['msg'])
+        bank = save(**dict(phone, note='人資改約下午'), old_at='2026-10-23')['bank']
+        self.assertEqual([(r['at'], r['note']) for r in bank['rounds'][self.A]],
+                         [('2026-10-23', '人資改約下午'), ('2026-10-23T15:00', '主管')])
+
+    def test_the_later_of_two_devices_editing_this_interviews_version_is_refused(self):
+        self.three()
+        computer, phone = self.form('top', self.A), self.form('top', self.A)
+        self.post('variant', id='top', job=self.A, kind=True, item=dict(phone, focus='手機寫的考點'))
+        late = dict(computer, script='電腦晚一步存的')
+        self.assertIn('打開之後被改過', self.post('variant', 400, id='top', job=self.A, kind=True, item=late)['msg'])
+        self.assertEqual(self.form('top', self.A)['focus'], '手機寫的考點')
+        # 共有版在那之後改了:這場版還照著舊的字,存下去會把這一場留在舊內容
+        late = dict(self.form('top', self.B), script='電腦晚一步存的')
+        self.post('put', item=dict(self.form('top'), ref='手機改了共有的準備材料'))
+        self.post('variant', 400, id='top', job=self.B, kind=True, item=late)
+        self.mine('top', self.B, '重新打開再存')
+        self.assertEqual(self.form('top', self.B)['script'], '重新打開再存')

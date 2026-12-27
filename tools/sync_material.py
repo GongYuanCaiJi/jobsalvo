@@ -63,7 +63,7 @@ def capture_source(path):
         else:
             text = data.decode('utf-8')
     except (OSError, UnicodeError, subprocess.SubprocessError, ValueError) as error:
-        raise ValueError(f'讀不出母稿 {os.path.basename(path)}({str(error)[:80]})') from error
+        raise ValueError(f'讀不出原始履歷 {os.path.basename(path)}({str(error)[:80]})') from error
     if not text.strip():
         raise ValueError('指定履歷原稿沒有可讀文字')
     return {'sha256': hashlib.sha256(data).hexdigest(), 'text': text}

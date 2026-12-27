@@ -49,7 +49,7 @@ def product_entries() -> tuple[str, ...]:
         if path.is_file() and not path.suffix and os.access(path, os.X_OK):
             commands.add(path.relative_to(ROOT).as_posix())
 
-    seen = set()
+    seen: set[str] = set()
     while python - seen:
         pending = sorted(python - seen)
         seen.update(pending)

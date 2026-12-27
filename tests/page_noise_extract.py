@@ -16,7 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from re import _parser as sre
+from re import _parser as sre  # type: ignore[attr-defined]
 
 START = 'c3dd8322'
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

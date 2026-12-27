@@ -40,11 +40,11 @@ def sync(board, sp, step):
                         'results': results, 'finished_at': time.time()})
 
 
-def prep(board, sp, step, limit=0, url=''):
+def prep(board, sp, step, limit=0, urls=()):
     import cut_tailor as ct     # 進度檔的位置跟真的 cut_tailor 同一套
     st = lambda d: ct._status(d, sp=sp)
     fb = json.loads(bd.load(board)['fb'])
-    rows = [k for k, v in fb.items() if isinstance(v, dict) and v.get('app') == 'prep' and (not url or k == url)]
+    rows = [k for k, v in fb.items() if isinstance(v, dict) and v.get('app') == 'prep' and (not any(urls) or k in urls)]
     rows = rows[:limit] if limit else rows      # 看板上選的「跑幾張」、卡片 ⋯ 的「只準備這張」照真的一樣算
     t0, me = time.time(), os.getpid()
     if not rows:
@@ -107,12 +107,12 @@ def _fake_runtime():
 FAKE_FILL = {'delivery': {'method': 'direct_upload'}}
 
 
-def apply(board, sp, step, stage, url, limit=0):
+def apply(board, sp, step, stage, urls, limit=0):
     import fill
     import form_record as fr
     path = os.path.join(sp, 'apply_status.json')
     t0, me = time.time(), os.getpid()
-    base = {'pid': me, 't0': t0, 'stage': stage, 'url': url}
+    base = {'pid': me, 't0': t0, 'stage': stage, **jobrun.cards(urls)}
     jobrun.write(path, dict(base, phase='run')); time.sleep(step)
     today = datetime.date.today().isoformat()
     done = []
@@ -123,7 +123,7 @@ def apply(board, sp, step, stage, url, limit=0):
     def mut(fb):
         # 跟真的 fill 一樣只送狀態表的事件:開始 → 填好 / 看到已收到申請頁
         for u, m in list(fb.items()):
-            if ds.app_of(m) != 'ship' or (url and u != url):
+            if ds.app_of(m) != 'ship' or (urls and u not in urls):
                 continue
             if stage == 'fill':
                 if (limit and len(done) >= limit) or not ds.allowed(m, 'fill_start'):     # 「跑幾張」:填滿就停
@@ -204,12 +204,17 @@ def customize(board, sp, step, url, items):
                         't0': t0, 'finished_at': time.time(), 'url': url})
 
 
-def replies(sp):
-    """副本不連外查回音:只寫一份「沒查」的進度,卡不動。"""
+def replies(board, sp, url='', limit=0):
+    """副本不連外查應徵進度,卡不動:照真的那一支的規則算這一輪會查哪幾張,寫進進度。"""
+    import progress
     os.makedirs(sp, exist_ok=True)
-    jobrun.write(os.path.join(sp, 'reply_status.json'), {'phase': 'done', 'n': 0, 'done': 0, 'msg': '副本未執行查應徵進度',
-                                                         't0': time.time(), 'finished_at': time.time()})
-    print('副本未執行查應徵進度')
+    doc = bd.load(board)
+    n = len(progress.picked({j['id'] for j in doc['data']['jobs']}, json.loads(doc['fb']), url, limit))
+    msg = f'副本不連外,沒有真的查;真的看板這一輪會查 {n} 張'
+    path = os.path.join(sp, 'reply_status.json')
+    jobrun.write(path, {'phase': 'done', 'n': n, 'done': 0, 'msg': msg, 't0': time.time(), 'finished_at': time.time(),
+                        **jobrun.one_card(jobrun.read(path, ('job_fake.py',)), url)})
+    print(msg)
 
 
 def main():
@@ -230,11 +235,11 @@ def main():
     if a.kind == 'sync':
         return sync(a.board, sp, step)
     if a.kind == 'replies':
-        return replies(sp)
+        return replies(a.board, sp, a.url[-1] if a.url else '', a.limit)
     if a.kind == 'customize':
         return customize(a.board, sp, step, a.url[-1] if a.url else '', a.item)
     if a.kind == 'apply':
-        return apply(a.board, sp, step, a.stage, a.url[-1] if a.url else '', a.limit)
+        return apply(a.board, sp, step, a.stage, [u for u in a.url if u], a.limit)
     if a.kind == 'add':
         return add(a.board, sp, step, a.url)
     if a.kind == 'suggest':
@@ -245,7 +250,7 @@ def main():
         jobrun.write(path, {'phase': 'agent', 'pid': os.getpid(), 't0': time.time()})
         os._exit(1)
     if a.kind == 'prep':
-        prep(a.board, sp, step, a.limit, a.url[-1] if a.url else '')
+        prep(a.board, sp, step, a.limit, a.url)
     else:
         research(a.board, sp, step, a.mode, a.direction, a.minutes)
 

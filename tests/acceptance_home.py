@@ -21,6 +21,16 @@ def board_html(jobs=(), fb=None, **data):
                               json.dumps(fb or {}, ensure_ascii=False), '/* acceptance */')
 
 
+def openable(test, record, board, card=''):
+    """紀錄裡每一處 rounds(這件事是哪幾輪做的)都要在看板「開啟這輪證據」打得開。回沒有 rounds 的那一份,其他欄照舊逐字比。"""
+    import evidence
+    if isinstance(record, dict):
+        for round_id in record.get('rounds') or ():
+            test.assertTrue(evidence.round_dir(card, round_id, board), f'{round_id} 打不開')
+        return {key: openable(test, value, board, card) for key, value in record.items() if key != 'rounds'}
+    return [openable(test, value, board, card) for value in record] if isinstance(record, list) else record
+
+
 class Home:
     def __init__(self, test, resume='# 經歷\n舊的一行\n', attachments=False):
         self.dir = test.enterContext(tempfile.TemporaryDirectory(prefix='jobsalvo-accept-'))

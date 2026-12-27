@@ -176,12 +176,12 @@ def _apply(m, cell, event, data):
             set_outcome(m, v, data.get('day') or datetime.date.today().isoformat(), data.get('oc_at'))
 
 
-def queue_workspace(fb, workspace, reason):
+def queue_workspace(fb, workspace, reason, **extra):
     if not isinstance(workspace, dict) or not workspace.get('id'):
         return
     pending = fb.setdefault('__browser_cleanup__', [])
     if not any(x.get('workspace') == workspace for x in pending):
-        pending.append({'workspace': copy.deepcopy(workspace), 'reason': reason})
+        pending.append({'workspace': copy.deepcopy(workspace), 'reason': reason, **extra})
 
 
 def fire(fb, url, event, **data):
@@ -281,19 +281,71 @@ def page_unknown(m):
     return state(m) in HELD_STATES and bool(apply) and not apply.get('tab_id')
 
 
-def settle(fb: dict, busy: str | None) -> int:
-    """收尾 process 不在執行中的網站任務，只依狀態表記錄中斷。"""
-    count = 0
+CUT = '程序中斷'
+
+
+def cut_by(status: dict) -> str:
+    """那一輪是怎麼斷的:進度檔記了他按停止就寫幾點按的,沒記就是程序自己斷的(當機、被系統收掉)。"""
+    if status.get('phase') != 'stopped':
+        return CUT
+    at = status.get('finished_at')
+    return '你' + (f' {datetime.datetime.fromtimestamp(at):%m-%d %H:%M} ' if at else '') + '按了停止'
+
+
+def on_card(status: dict | None) -> str | None:
+    """現在幫你填表那一輪在跑哪一張:None 沒在跑,'*' 整批在跑(不知道是哪一張)。"""
+    st = status or {}
+    return (st.get('url') or '*') if st.get('running') else None
+
+
+def fill_cut(fb: dict, card_id: str, job, issue, stopped: bool = False, **apply) -> bool:
+    """填表、修改做到一半斷掉,沒有交件:卡回卡住,照沒做完記一輪(agent_report.settle_fill),下一輪自動重填。
+    開著的工作區照樣記著,重填、離開時才收得掉;at 換成現在,自動重填的記號才是新的一次;
+    上一輪列的要求不符(unmet)不留,那是上一輪讀到的,留著就不走重填。"""
+    import agent_report
+    kept = {key: value for key, value in (fb[card_id].get('apply') or {}).items() if key != 'unmet'}
+    now = datetime.datetime.now().isoformat(timespec='microseconds')
+    if not try_fire(fb, card_id, 'fill_bad', apply=dict(kept, issues=[issue.text], at=now, **apply), evidence={'at': now}):
+        return False
+    agent_report.settle_fill(fb, card_id, job, (issue,), stopped)
+    return True
+
+
+def settle(fb: dict, busy: str | None, why: str = CUT, board=None) -> int:
+    """收尾 process 不在執行中的網站任務，只依狀態表記錄中斷。why:怎麼斷的(cut_by),寫在卡上;
+    board:給了就把怎麼斷的、停在哪個工作區留進那張卡的證據夾(進度檔下一輪就蓋掉,#326);試算的不給。"""
+    from web.marks import say
+    count, jobs = 0, None
     for card_id, card_data in list(fb.items()):
         now = state(card_data) if isinstance(card_data, dict) and not card_id.startswith('__') else None
         if now not in WORKING or busy == '*' or busy == card_id:
             continue
         apply = card_data.get('apply') or {}
+        if board:
+            import evidence
+            evidence.Round('fill', 'cut', [card_id], board).note(
+                'cut_off', why=why, stage='submit' if now == 'sending' else apply.get('stage') or 'fill',
+                workspace=apply.get('workspace') or {})
         if now == 'running':
             stage = apply.get('stage') if apply.get('stage') in ('fill', 'fix') else 'fill'
-            issue = '這一輪' + ('修改' if stage == 'fix' else '填表') + '沒跑完(程序中斷)。'
-            count += try_fire(fb, card_id, 'fill_bad', apply=dict(apply, issues=[issue]))
+            if jobs is None:
+                import board_doc
+                jobs = {j.get('id'): j for j in board_doc.load(board)['data'].get('jobs') or []} if board else {}
+            count += fill_cut(fb, card_id, jobs.get(card_id),
+                              say('ENDED', end=('修改' if stage == 'fix' else '填表') + '沒跑完(' + why + ')。'),
+                              stopped=why != CUT)
         else:
             count += try_fire(fb, card_id, 'submit_unsure',
-                                 evidence={'at': datetime.datetime.now().isoformat(timespec='microseconds'), 'problems': ['送出途中中斷，結果不明'], 'clicked': None})
+                                 evidence={'at': datetime.datetime.now().isoformat(timespec='microseconds'), 'problems': ['送出途中中斷，結果不明' + ('' if why == CUT else '：' + why)], 'clicked': None})
     return count
+
+
+def settle_board(board, status) -> None:
+    """看板上停在正在填、正在送出而那一輪不在跑了的卡全部收尾,每張在證據夾留一筆誰停的、幾點、停在哪個工作區。
+    status():幫你填表現在的進度;在看板鎖裡才讀,剛開跑的那一輪先寫了進度才動卡,不會被當成停掉的。"""
+    import board_doc
+
+    def mut(fb):
+        st = status() or {}
+        settle(fb, on_card(st), cut_by(st), board)
+    board_doc.set_fb(mut, live=board, by='settle')

@@ -9,7 +9,7 @@ import argparse, os, re, shutil, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, '..', '..', '..'))
 sys.path.insert(0, os.path.join(REPO, 'tools'))
-import delivery_state as ds  # noqa: E402  照程式自己的 _steps 算一格最後到哪
+import delivery_core as ds  # noqa: E402  照程式自己的 _steps 算一格最後到哪
 
 MODELED = ('todo', 'running', 'parked', 'stuck', 'gone', 'stale', 'nopage')   # 其他狀態在模型裡都是 "left"
 EVENTS = ('fill_start', 'fill_ok', 'fill_bad', 'fill_nopage', 'page_lost')

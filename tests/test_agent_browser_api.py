@@ -35,10 +35,10 @@ class AgentBrowserApi(unittest.TestCase):
         door = chrome_door.EgoDoor(agent_id='primary')
         door.workspace = {'id': 7, 'name': 'fake', 'page': 'p2'}
         page = {'url': 'https://example.test/resume', 'text': '文字', 'fields': [], 'links': []}
-        with mock.patch.object(chrome_door, '_ego', return_value=page) as ego:
-            self.assertEqual(door.read_profile_page('7:p2'), page)
+        row = {'tab_id': '7:p2', 'url': page['url'], 'title': '', 'size': 10, 'data': page}
+        with mock.patch.object(chrome_door, '_ego', return_value=[row]) as ego:
+            self.assertEqual(door.read_workspace_pages()[0]['url'], page['url'])
         script = ego.call_args.args[0]
-        self.assertIn('binding.page', script)
         self.assertIn('el.value', script)
         self.assertIn('document.links', script)
         self.assertNotIn('page.goto(', script)

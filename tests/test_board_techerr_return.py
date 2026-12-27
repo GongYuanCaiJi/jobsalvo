@@ -23,6 +23,7 @@ var FB={},_curId='job',active='techerr',catOrder=[],catIcon={},AGENT='agent';
 var justMarked={},calls=[],done=[],busy='';
 function esc(v){return String(v??'');}var escA=esc;
 function moreHTML(inner){return inner;}
+function today(){return '2026-12-26';}function mdOf(d){return d;}
 function dsBusyWhy(){return busy;}function snack(){}
 function rvDone(id){done.push(id);}
 function sentOf(id){return (FB[id]||{}).s||'';}function actRow(html){return html;}function ic(){return '';}
@@ -40,7 +41,7 @@ function render(){return stageRowHTML(null,{id:'job'});}
         code += part('  function stageRowHTML(', '  // 客製只在待你決定')
         code += 'function handle(e){\n' + part("    var er=e.target.closest('[data-err]');", "    var cop=e.target.closest('[data-catopen]');") + '\n}\n'
         check = r'''
-FB.job={};click('[data-err]');assert.deepEqual(FB.job,{s:'techerr'});
+FB.job={};click('[data-err]');assert.deepEqual(FB.job,{s:'techerr',err_at:'2026-12-26'});
 const html=render();assert.ok(html.includes('data-errback="1"'));
 assert.ok(html.includes('放回原處(新職缺)'));
 click('[data-errback]');assert.deepEqual(FB.job,{live_ok:1});

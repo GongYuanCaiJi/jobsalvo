@@ -65,7 +65,7 @@ def reconcile_diagnostics(output):
     """Summarize failures without printing job titles, paths, or other copied data."""
     lines = output.splitlines()
     shell_at = next((i for i, line in enumerate(lines) if '· 看板外殼' in line), len(lines))
-    package_at = next((i for i, line in enumerate(lines) if '· 可投遞夾' in line), len(lines))
+    package_at = next((i for i, line in enumerate(lines) if '· 要寄的檔案' in line), len(lines))
     status_at = next((i for i, line in enumerate(lines) if line.startswith('看板:')), len(lines))
     finish_at = next((i for i, line in enumerate(lines[status_at + 1:], status_at + 1)
                       if '—— 收尾 ——' in line), len(lines))
@@ -110,7 +110,7 @@ def reconcile_diagnostics(output):
         '排序分數沒算成' not in line
         for line in lines[package_at + 1:]
     )
-    package_successes = sum('✓ 可投遞夾:' in line for line in lines)
+    package_successes = sum('✓ 要寄的檔案:' in line for line in lines)
     status_problems = sum(int(value) for value in re.findall(
         r'⚠\s*(\d+)\s*個問題', '\n'.join(lines[status_at:finish_at]),
     ))
@@ -120,9 +120,9 @@ def reconcile_diagnostics(output):
     stage_results = [line.strip() for line in lines if line.strip().startswith('階段結果:')]
     timings = [line.strip() for line in lines if line.strip().startswith('計時:')]
     return (
-        f'診斷:來源警告 {source_warnings}、可投遞夾警告 {package_warnings}、'
+        f'診斷:來源警告 {source_warnings}、要寄的檔案警告 {package_warnings}、'
         f'來源警告類型 {"、".join(source_kind_labels) if source_kind_labels else "無"}、'
-        f'可投遞夾成功 {package_successes}、看板驗收問題 {status_problems}、'
+        f'要寄的檔案成功 {package_successes}、看板驗收問題 {status_problems}、'
         f'排序警告 {sort_warnings}、例外堆疊 {"有" if tracebacks else "無"}'
         + (f'（{traceback_details}）' if traceback_details else '')
         + (f'；{"；".join(stage_results)}' if stage_results else '')

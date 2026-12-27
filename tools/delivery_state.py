@@ -74,7 +74,7 @@ def same(a, b):
 # 看板只送指令:{u: 哪一份, ev?: 事件, data?, set?: {欄: 值或 None}};後台套在「現在」那一份上,回一張復原單
 # {u, back: {欄: 按之前的值}, expect: {欄: 按之後的值}}。復原就是把復原單當指令送回來(restore)。
 # 只改送來的那幾欄,兩個分頁各改各的欄不會互相蓋掉;同一欄後到的贏。
-KEYED = {'__ans__': 'k', '__inbox__': 'id', '__notes__': 'id'}   # 這幾份是清單:一條一條照這一欄認
+KEYED = {'__ans__': 'k', '__inbox__': 'id', '__notes__': 'id', '__filters__': 'id'}   # 這幾份是清單:一條一條照這一欄認
 STATE_FIELDS = OWNED + ('app', 'form')    # 狀態表管的(加上只有後台寫的表單):復原時一起放回或一起不動
 INTERNAL = ('__browser_cleanup__',)       # 後台自己的排程,不進復原單
 
@@ -96,7 +96,7 @@ def put(fb, k, sets):
     else:
         f = dict(fields(k, fb.get(k)))
         for name, x in sets.items():
-            if x in (None, '', [], {}):              # 空的各種寫法都是拿掉那一欄
+            if x in (None, '', [], {}) and not (name == 'sent_att' and x == []):      # 空的各種寫法都是拿掉那一欄;sent_att 的空清單是「一份都沒附」
                 f.pop(name, None)
             else:
                 f[name] = copy.deepcopy(x)
